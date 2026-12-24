@@ -1,20 +1,14 @@
 """Eval: RAGAS faithfulness as the third abstention-gate signal (CLINE_24).
 
-SECURITY (disclosed 2026-09-24): the pinned ragas==0.4.3 has an unpatched
-SSRF in its multi-modal faithfulness collections module
-(_try_process_local_file/_try_process_url following attacker-controlled
-URLs/paths from `retrieved_contexts`). No patched ragas version exists yet;
-the vendor did not respond to disclosure. This script passes retrieved
-evidence text as `retrieved_contexts` (below) — safe here because that
-evidence comes from a fixed local benchmark dataset (HotpotQA), but do NOT
-repurpose this script to score live/externally-sourced retrieval content
-until ragas ships a fix. See the `[ragas]` extra's comment in pyproject.toml.
+SECURITY: RAGAS v0.4.4 contains the upstream fix for CVE-2026-6587.
+Keep the original benchmark outputs and version provenance unchanged; rerun
+only when intentionally comparing against the patched judge implementation.
 
 Three abstention-gate signals, ONE shared ground truth, ONE shared metric:
 
     jev      answer-abstain's own confidence (already in the records)
     logprob  mean token logprob of the generation (already in the records)
-    ragas    RAGAS v0.4.3 ``Faithfulness`` on (question, prediction,
+    ragas    RAGAS ``Faithfulness`` (v0.4.3 in the original benchmark; v0.4.4 for new runs) on (question, prediction,
              re-derived BM25 evidence) — the new leg, live judge calls
 
 Data provenance (verified, not assumed): the ORIGINAL n=30 set the earlier
@@ -187,7 +181,7 @@ def score_judge(judge: str, rows: list[dict], evidence: list[list[dict]],
     except ImportError as e:  # pragma: no cover - environment-dependent
         raise SystemExit(
             "ragas is required for live scoring: pip install 'jevrag[ragas]' "
-            f"(or pip install ragas==0.4.3). Original error: {e}"
+            f"(or pip install ragas==0.4.4). Original error: {e}"
         )
 
     print(f"[{judge}] ragas {ragas.__version__} Faithfulness, {len(todo)} row(s), "
