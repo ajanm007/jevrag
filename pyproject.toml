@@ -41,7 +41,8 @@ test = ["pytest", "rag-jev", "rank-bm25", "pypdf", "numpy==2.3.5"]
 # and must stay fast and key-free. Only scripts/eval_ragas_faithfulness.py
 # imports it, lazily, with a clear error when absent.
 ragas = [
-    "ragas==0.4.3",
+    # CVE-2026-6587 fixed upstream in v0.4.4.
+    "ragas==0.4.4",
     # ragas 0.4.3 declares the langchain stack UNVERSIONED, but its
     # ragas/llms/base.py still does `from langchain_community.chat_models.
     # vertexai import ChatVertexAI` — which the langchain 1.x line
