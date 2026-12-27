@@ -127,7 +127,8 @@ def aurc(scores: np.ndarray, correct: np.ndarray) -> float:
     if len(cov) < 2:
         # Degenerate: only one coverage level (e.g. all scores equal).
         return float(risk[0]) if len(risk) else float(1.0 - np.mean(correct))
-    return float(np.trapz(risk, cov))
+    integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    return float(integrate(risk, cov))
 
 
 def coverage_at_accuracy(

@@ -9,7 +9,7 @@ description = "A decision-native RAG controller: state -> Decision -> confidence
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["numpy", "typesafe-sdk"]
+dependencies = ["numpy>=1.26.4", "typesafe-sdk"]
 authors = [
     { name = "Anmol Sethi", email = "ajanmol3404@gmail.com" },
 ]
@@ -27,16 +27,10 @@ classifiers = [
 # Test-only deps (NOT runtime): pytest for the suite, rag-jev for the
 # wrapped-adapter comparison test, rank_bm25 + pypdf for the
 # benchmark-retrieval tests. typesafe-sdk is already a runtime dependency
-# numpy is pinned to 2.3.5 TEMPORARILY and only here (runtime stays
-# unpinned): jevrag/_vendor/selective.py calls np.trapz, which NumPy
-# removed after 2.3.x, breaking AURC on newer versions. The one-line fix
-# (np.trapezoid) lives in _vendor/ and is out of scope for the packet
-# that added this pin — see REPORT_MUSE_25.md. Do not "fix" CI by
-# widening this pin; fix selective.py instead, then unpin here.
 [project.optional-dependencies]
 # openai: scripts/run_suite.py imports it, and tests/test_run_suite.py calls its
 # main(), so a bare `.[test]` install fails those tests without it.
-test = ["pytest", "rag-jev", "rank-bm25", "pypdf", "numpy==2.3.5", "openai"]
+test = ["pytest", "rag-jev", "rank-bm25", "pypdf", "openai"]
 # RAGAS is a real, optional *benchmark* dependency (packet CLINE_24): heavy
 # (pulls the langchain stack) and its faithfulness metric needs live
 # LLM-judge calls, so it is deliberately NOT in `test` — CI installs `.[test]`

@@ -26,6 +26,8 @@ def _stub_backends(monkeypatch, suff=0.95, abstain=0.8):
             "sufficient": suff, "grounded": abstain, "relevant": 0.9,
             "split": 0.1, "serve_from_cache": 0.1,
             "staleness_risk": 0.1}))
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: object())
     import scripts.produce_records as pr
 
     def fake_make_answer_fn(client, model, template):

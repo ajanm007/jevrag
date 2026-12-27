@@ -98,3 +98,7 @@ def test_selective_reexports_are_vendored():
     assert cal.risk_coverage_curve.__module__ == "jevrag._vendor.selective"
     curve = cal.risk_coverage_curve(np.array([0.9, 0.1]), np.array([1, 0]))
     assert set(curve) >= {"coverage", "selective_risk", "threshold"}
+
+
+def test_aurc_trapezoid_exact():
+    assert cal.aurc(np.array([0.9, 0.1]), np.array([1, 0])) == pytest.approx(0.125)
