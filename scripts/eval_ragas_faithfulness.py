@@ -4,6 +4,14 @@ SECURITY: RAGAS v0.4.4 contains the upstream fix for CVE-2026-6587.
 Keep the original benchmark outputs and version provenance unchanged; rerun
 only when intentionally comparing against the patched judge implementation.
 
+New scores are stored in a lineage-specific JSONL (RAGAS version, judge
+and provider, full records and ordered evidence). Unversioned historical
+score files are preserved but cannot be reused by this runner. A
+--compare-only run reads only a complete matching cache and does not call
+the provider; --ragas-version can select an older recorded version.
+A mutable model alias and concurrent independent writers are not covered
+by the lineage guarantee.
+
 Three abstention-gate signals, ONE shared ground truth, ONE shared metric:
 
     jev      answer-abstain's own confidence (already in the records)
@@ -54,7 +62,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
+from importlib.metadata import PackageNotFoundError, version
+import math
 import sys
 import time
 from pathlib import Path
@@ -86,7 +97,9 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 N_BOOT = 10_000
 BOOT_SEED = 0
 
-OUT_TPL = "outputs/ragas_faithfulness_{judge}.jsonl"
+# Bump whenever the metric call or cache format changes.
+CACHE_SCHEMA = 1
+DEFAULT_RAGAS_VERSION = "0.4.4"
 
 
 def prediction_in_evidence(prediction: str, evidence: list[dict]) -> bool:
@@ -138,8 +151,74 @@ def openrouter_spend() -> float | None:
         return None
 
 
-def judge_out_path(judge: str) -> Path:
-    return REPO_ROOT / "outputs" / f"ragas_faithfulness_{judge.replace('/', '_')}.jsonl"
+def ragas_version() -> str:
+    try:
+        return version("ragas")
+    except PackageNotFoundError:
+        # Allows an offline dry run or comparison of the pinned version.
+        return DEFAULT_RAGAS_VERSION
+
+
+def lineage(judge: str, rows: list[dict], evidence: list[list[dict]],
+            metric_version: str) -> str:
+    """Fingerprint the full ordered dataset and exact judge inputs.
+
+    Provider model aliases can move even with identical IDs; record an
+    immutable model ID when available. Concurrent independent writers to
+    the same namespace are not supported.
+    """
+    if len(rows) != len(evidence):
+        raise ValueError("rows/evidence length mismatch")
+    ids = [r["question_id"] for r in rows]
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate question_id in input")
+    payload = {"schema": CACHE_SCHEMA, "metric": "Faithfulness",
+               "ragas_version": metric_version, "judge": judge,
+               "provider": OPENROUTER_BASE_URL, "rows": rows,
+               "contexts": [[str(d.get("text", "")) for d in ev]
+                            for ev in evidence]}
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def judge_out_path(fingerprint: str) -> Path:
+    # Deliberately never read or overwrite the old unversioned artifact.
+    return REPO_ROOT / "outputs" / f"ragas_faithfulness_{fingerprint}.jsonl"
+
+
+def read_cache(path: Path, fingerprint: str, judge: str, rows: list[dict],
+               *, repair_tail: bool = False) -> dict:
+    if not path.exists():
+        return {}
+    ids = {r["question_id"] for r in rows}
+    done = {}
+    offset = 0
+    lines = path.read_bytes().splitlines(keepends=True)
+    for i, raw in enumerate(lines):
+        try:
+            rec = json.loads(raw)
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            # Interrupted append: only discard a malformed, unterminated tail.
+            if repair_tail and i == len(lines) - 1 and not raw.endswith(b"\n"):
+                with path.open("r+b") as f:
+                    f.truncate(offset)
+                break
+            raise ValueError(f"Invalid cache row {i + 1} in {path}") from exc
+        if (not isinstance(rec, dict) or rec.get("lineage") != fingerprint or rec.get("judge") != judge
+                or not isinstance(rec.get("ragas_version"), str)
+                or rec.get("question_id") not in ids
+                or rec["question_id"] in done):
+            raise ValueError(f"Cache lineage/row mismatch in {path}:{i + 1}")
+        score = rec.get("faithfulness")
+        if not isinstance(score, (int, float)) or isinstance(score, bool) or (not math.isnan(score) and not 0 <= score <= 1):
+            raise ValueError(f"Invalid faithfulness score in {path}:{i + 1}")
+        done[rec["question_id"]] = rec
+        offset += len(raw)
+        if repair_tail and not raw.endswith(b"\n"):
+            with path.open("ab") as f:
+                f.write(b"\n")
+    return done
 
 
 def score_judge(judge: str, rows: list[dict], evidence: list[list[dict]],
@@ -154,18 +233,15 @@ def score_judge(judge: str, rows: list[dict], evidence: list[list[dict]],
     ``in_flight_budget_exhausted``). Lazily imports ragas with an actionable
     error when absent.
     """
-    out_path = judge_out_path(judge)
-    n = limit or len(rows)
+    metric_version = ragas_version()
+    fingerprint = lineage(judge, rows, evidence, metric_version)
+    out_path = judge_out_path(fingerprint)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    n = min(limit, len(rows)) if limit is not None else len(rows)
     want = rows[:n]
     if rescore:
         out_path.unlink(missing_ok=True)
-    done: dict[str, dict] = {}
-    if out_path.exists():
-        with open(out_path, "r", encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    rec = json.loads(line)
-                    done[rec["question_id"]] = rec
+    done = read_cache(out_path, fingerprint, judge, rows, repair_tail=True)
     todo = [i for i, r in enumerate(want) if r["question_id"] not in done]
     if not todo:
         print(f"[{judge}] all {n} rows already scored in {out_path.name} — no spend")
@@ -184,6 +260,8 @@ def score_judge(judge: str, rows: list[dict], evidence: list[list[dict]],
             f"(or pip install ragas==0.4.4). Original error: {e}"
         )
 
+    if ragas.__version__ != metric_version:
+        raise RuntimeError("Installed RAGAS version differs from cache provenance")
     print(f"[{judge}] ragas {ragas.__version__} Faithfulness, {len(todo)} row(s), "
           f"concurrency={concurrency} (2 LLM calls/row: statements + NLI)")
     client = AsyncOpenAI(api_key=load_openrouter_key(),
@@ -199,6 +277,7 @@ def score_judge(judge: str, rows: list[dict], evidence: list[list[dict]],
                 retrieved_contexts=[str(d.get("text", "")) for d in evidence[i]],
             )
         rec = {"question_id": rows[i]["question_id"], "judge": judge,
+               "lineage": fingerprint, "ragas_version": metric_version,
                "faithfulness": float(res.value)}
         # Append immediately: crash-safe resume, completed rows are never re-bought.
         with open(out_path, "a", encoding="utf-8") as f:
@@ -209,7 +288,8 @@ def score_judge(judge: str, rows: list[dict], evidence: list[list[dict]],
         return await asyncio.gather(*(_one(i) for i in todo))
 
     results = asyncio.run(_all())
-    all_rows = [done[r["question_id"]] for r in want if r["question_id"] in done] + results
+    done.update({r["question_id"]: r for r in results})
+    all_rows = [done[r["question_id"]] for r in want]
     n_nan = sum(1 for r in all_rows if r["faithfulness"] != r["faithfulness"])
     print(f"[{judge}] scored {len(results)} new row(s) -> "
           f"{len(all_rows)} total ({n_nan} NaN) in "
@@ -244,7 +324,8 @@ def paired_bootstrap(a, b, correct, n_boot: int, seed: int) -> dict:
     }
 
 
-def compare(rows: list[dict], judges: list[str], n_boot: int, seed: int) -> dict:
+def compare(rows: list[dict], evidence: list[list[dict]], judges: list[str],
+            n_boot: int, seed: int, metric_version: str) -> dict:
     """AURC for every available signal + the paired tests. Same arrays for all."""
     import numpy as np
 
@@ -256,20 +337,19 @@ def compare(rows: list[dict], judges: list[str], n_boot: int, seed: int) -> dict
         "jev (answer-abstain)": np.array([r["confidence"] for r in rows], dtype=float),
         "logprob (rag-gate)": np.array([r["mean_logprob"] for r in rows], dtype=float),
     }
+    fingerprints = {}
     for judge in judges:
-        path = judge_out_path(judge)
-        if not path.exists():
-            continue
-        with open(path, "r", encoding="utf-8") as f:
-            faith = {}
-            for line in f:
-                if line.strip():
-                    rec = json.loads(line)
-                    faith[rec["question_id"]] = rec["faithfulness"]
+        fingerprint = lineage(judge, rows, evidence, metric_version)
+        fingerprints[judge] = fingerprint
+        path = judge_out_path(fingerprint)
+        cached = read_cache(path, fingerprint, judge, rows)
+        if len(cached) != len(rows):
+            raise ValueError(f"Missing/incomplete matching cache for {judge}: "
+                             f"{len(cached)}/{len(rows)} in {path.name}")
         signals[f"ragas faithfulness [{judge}]"] = np.array(
-            [faith[r["question_id"]] for r in rows], dtype=float)
+            [cached[r["question_id"]]["faithfulness"] for r in rows], dtype=float)
 
-    print("\nAURC on identical ground truth (EM correctness, n=30) — "
+    print("\nAURC on identical ground truth (EM correctness) — "
           "lower is better; oracle and random as anchors")
     table = {}
     for name, s in signals.items():
@@ -305,7 +385,8 @@ def compare(rows: list[dict], judges: list[str], n_boot: int, seed: int) -> dict
     return {"aurc": table, "tests": tests,
             "oracle_aurc": float(_sel.oracle_aurc(corr)),
             "random_aurc": float(1.0 - corr.mean()),
-            "base_em": float(corr.mean()), "n_rows": int(len(rows))}
+            "base_em": float(corr.mean()), "n_rows": int(len(rows)),
+            "ragas_version": metric_version, "cache_lineage": fingerprints}
 
 
 def main() -> int:
@@ -338,8 +419,16 @@ def main() -> int:
                          "stored in_evidence flags (diagnostic use only)")
     ap.add_argument("--n-boot", type=int, default=N_BOOT)
     ap.add_argument("--seed", type=int, default=BOOT_SEED)
-    ap.add_argument("--out", default="outputs/ragas_compare_report.json")
+    ap.add_argument("--ragas-version", help="select recorded version in compare-only mode")
+    ap.add_argument("--out", default=None, help="report path (default: lineage-specific output)")
     args = ap.parse_args()
+    if args.limit is not None and args.limit < 1:
+        ap.error("--limit must be positive")
+    if args.ragas_version and not args.compare_only:
+        ap.error("--ragas-version is for --compare-only")
+    if args.compare_only and args.rescore:
+        ap.error("--compare-only and --rescore are incompatible")
+    metric_version = args.ragas_version or ragas_version()
 
     rows = load_rows() if args.records == str(RECORDS) else [
         json.loads(line) for line in open(args.records, encoding="utf-8")
@@ -368,46 +457,54 @@ def main() -> int:
 
     judges = args.judge or list(DEFAULT_JUDGES)
     if args.dry_run:
-        calls = 2 * (args.limit or n) * len(judges)
-        print(f"\nDRY RUN — no LLM calls made. Would score {len(judges)} judge(s) "
-              f"x {args.limit or n} rows = {calls} structured calls "
-              f"(statement extraction + NLI per row).")
+        wanted = rows[:args.limit] if args.limit is not None else rows
+        calls = 0
+        print("\nDRY RUN — no LLM calls made.")
         for j in judges:
-            print(f"  judge {j}: "
-                  + ("cached, no spend" if judge_out_path(j).exists()
-                     else "live calls via OpenRouter"))
+            fingerprint = lineage(j, rows, evidence, metric_version)
+            cached = {} if args.rescore else read_cache(
+                judge_out_path(fingerprint), fingerprint, j, rows)
+            missing = sum(r["question_id"] not in cached for r in wanted)
+            calls += 2 * missing
+            print(f"  judge {j}: {missing}/{len(wanted)} to score")
+        print(f"  {calls} structured calls (statement extraction + NLI)")
         return 0
 
-    spend_before = openrouter_spend()
+    spend_before = spend_after = None
     scored = list(judges)
     if not args.compare_only:
+        spend_before = openrouter_spend()
         t0 = time.perf_counter()
         for judge in judges:
             score_judge(judge, rows, evidence, args.limit, args.rescore,
                         args.concurrency)
         print(f"scoring wall {(time.perf_counter() - t0):.0f}s")
-    spend_after = openrouter_spend()
-    if spend_before is not None and spend_after is not None:
-        print(f"OpenRouter spend delta this run: "
-              f"${spend_after - spend_before:.6f} (key total ${spend_after:.6f})")
-    else:
-        print("OpenRouter spend snapshot unavailable — cost not measured")
+        spend_after = openrouter_spend()
+        if spend_before is not None and spend_after is not None:
+            print(f"OpenRouter spend delta this run: "
+                  f"${spend_after - spend_before:.6f} (key total ${spend_after:.6f})")
+        else:
+            print("OpenRouter spend snapshot unavailable — cost not measured")
 
     if args.limit:
         print(f"--limit {args.limit}: comparison runs on the full file only "
               "once all rows are scored; skipping analysis this run")
         return 0
 
-    report = compare(rows, scored, args.n_boot, args.seed)
+    report = compare(rows, evidence, scored, args.n_boot, args.seed, metric_version)
     report["records"] = Path(args.records).name
     report["judges"] = judges
     report["evidence_matches"] = f"{ev_matches}/{n}"
     report["spend_delta_usd"] = (None if spend_before is None or spend_after is None
                                  else round(spend_after - spend_before, 6))
-    out = REPO_ROOT / args.out
+    report_id = hashlib.sha256(json.dumps({
+        "cache_lineage": report["cache_lineage"], "n_boot": args.n_boot,
+        "seed": args.seed}, sort_keys=True).encode()).hexdigest()
+    out = REPO_ROOT / (args.out or f"outputs/ragas_compare_report_{report_id}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
-    print(f"\nwrote {out.relative_to(REPO_ROOT)}")
+    print(f"\nwrote {out}")
     return 0
 
 

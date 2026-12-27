@@ -22,6 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+        numpy-version: ["latest", "1.26.4"]
+        exclude:
+          - python-version: "3.13"
+            numpy-version: "1.26.4"
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}
@@ -30,5 +34,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package with test extras
         run: pip install -e ".[test]"
+      - name: Install minimum NumPy
+        if: matrix.numpy-version != 'latest'
+        run: pip install "numpy==${{ matrix.numpy-version }}"
       - name: Run test suite
         run: pytest -q
+      - name: Build and smoke-test the installed wheel
+        run: |
+          pip install build
+          python -m build --wheel
+          pip install --force-reinstall --no-deps dist/*.whl
+          cd "${RUNNER_TEMP}"
+          jevrag --help
+          python -c "from jevrag.eval.calibration import aurc; assert aurc([0.9,0.1],[1,0]) == 0.125"
