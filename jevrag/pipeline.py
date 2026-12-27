@@ -977,6 +977,25 @@ def build_pipeline_from_chunks(
                              ingestion_trace, int(resolved_k))
 
 
+def _generation_usage(out: Any) -> dict[str, int | None]:
+    """Record provider-reported generator usage separately from Jev.
+
+    Absent or invalid usage is unknown, not a free generation. A reported
+    zero is preserved. Raw answer strings and historical bare-int usage are
+    supported but cannot provide a measured token count.
+    """
+    usage = out[1] if isinstance(out, tuple) and len(out) == 2 else None
+    if not isinstance(usage, dict):
+        usage = {}
+
+    def tokens(key: str) -> int | None:
+        value = usage.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    return {"input_tokens": tokens("input_tokens"),
+            "output_tokens": tokens("output_tokens")}
+
+
 def answer_question(question: dict[str, Any],
                     ctx: PipelineContext) -> dict[str, Any]:
     """One query through the full chain: cache? -> loop -> generate ->
@@ -997,6 +1016,7 @@ def answer_question(question: dict[str, Any],
             "question_id": qid, "question": qtext, "gold": gold,
             "sufficiency": None, "abstain": None,
             "selection_calls": 0,
+            "generator_usage": {"input_tokens": 0, "output_tokens": 0},
             "thresholds": {k: v for k, v in ctx.joint_modes.items()
                            if not k.startswith("_")},
             "wall_ms": (time.perf_counter() - wall_start) * 1000.0,
@@ -1018,10 +1038,18 @@ def answer_question(question: dict[str, Any],
         selection_cache=cfg.selection_cache if cfg.memoize_selection else None,
         memoize_selection=cfg.memoize_selection)
     thresholds = ctx.joint_modes["_resolved_thresholds"]
+    generator_usage = _generation_usage(None)
+
+    def measured_answer(question: str, evidence: list[dict[str, Any]]) -> Any:
+        nonlocal generator_usage
+        generated = (cfg.answer_fn or extractive_answer)(question, evidence)
+        generator_usage = _generation_usage(generated)
+        return generated
+
     record, loop_trace = run_sufficiency_with_trace(
         question_id=qid, question=qtext, gold=gold, qtype=qtype,
         decision=ctx.sufficiency_decision, retrieve_fn=retrieve_fn,
-        answer_fn=cfg.answer_fn, threshold=thresholds["suff_threshold"],
+        answer_fn=measured_answer, threshold=thresholds["suff_threshold"],
         max_rounds=cfg.max_rounds, per_round_k=ctx.per_round_k)
     if qtext not in ctx.evidence_log:
         raise RuntimeError(
@@ -1071,6 +1099,7 @@ def answer_question(question: dict[str, Any],
         "jev_calls": jev_calls,
         "jev_input_tokens": jev_tokens,
         "jev_cost_usd": estimate_cost_usd(jev_tokens),
+        "generator_usage": generator_usage,
         "thresholds": {k: v for k, v in ctx.joint_modes.items()
                        if not k.startswith("_")},
         "wall_ms": (time.perf_counter() - wall_start) * 1000.0,
@@ -1146,11 +1175,9 @@ def answer_question_fixed(
 
     answer = cfg.answer_fn or extractive_answer
     out = answer(qtext, evidence)
-    gen_tokens = 0
+    generator_usage = _generation_usage(out)
     if isinstance(out, tuple):
-        prediction, usage = out
-        if isinstance(usage, dict):
-            gen_tokens = int(usage.get("input_tokens", 0) or 0)
+        prediction, _ = out
     else:
         prediction = out
     if not isinstance(prediction, str):
@@ -1158,8 +1185,8 @@ def answer_question_fixed(
 
     sel_rows = ctx.selection_trace[sel_trace_start:]
     jev_calls = sum(int(r["jev_calls"]) for r in sel_rows)
-    jev_tokens = (sum(int(r["jev_input_tokens"]) for r in sel_rows)
-                  + gen_tokens)
+    # Generator tokens must never be multiplied by the Jev price.
+    jev_tokens = sum(int(r["jev_input_tokens"]) for r in sel_rows)
     selection_block: dict[str, Any] = {
         "rounds": sel_rows,
         "calls": sum(int(r["jev_calls"]) for r in sel_rows),
@@ -1187,6 +1214,7 @@ def answer_question_fixed(
         "jev_calls": jev_calls,
         "jev_input_tokens": jev_tokens,
         "jev_cost_usd": estimate_cost_usd(jev_tokens),
+        "generator_usage": generator_usage,
         "generator": generator_tag,
         "thresholds": {k: v for k, v in ctx.joint_modes.items()
                        if not k.startswith("_")},

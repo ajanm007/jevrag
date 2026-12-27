@@ -211,8 +211,8 @@ def markdown_rows(tables: list[list[dict]]) -> str:
     """Full markdown table (header + one row per arm/split)."""
     lines = ["| dataset | arm | split | n | served% | EM | F1 | coverage | "
              "sel_risk P(wrong\\|ans) | marg_risk P(ans&wrong) | AURC | ECE | "
-             "rounds | $ | notes |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "rounds | Est. Jev USD | Gen input tokens | Gen output tokens | notes |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for table in tables:
         for t in table:
             m = t["metrics"]
@@ -227,7 +227,14 @@ def markdown_rows(tables: list[list[dict]]) -> str:
                                             "definitional_no_gate"):
                 notes.append(str(m.get("risk_source", "n/a")))
             if m["n_errors"]:
-                notes.append(f"{m['n_errors']} errors")
+                notes.append(f"{m['n_errors']} errors (excluded from costs)")
+            if "legacy-fixed-recovered" in m["accounting_sources"]:
+                notes.append("legacy fixed Jev subtotal recovered from selection trace")
+            if m["jev_unknown_rows"]:
+                notes.append(f"{m['jev_unknown_rows']} rows lack attributable Jev usage")
+            if m["generator_usage_unknown_rows"]:
+                notes.append(f"{m['generator_usage_unknown_rows']} rows lack complete generator usage")
+            notes.append("generator billing unknown")
             lines.append(
                 f"| {t['dataset']} | {t['arm']} | {t['split']} | {n} | "
                 f"{fmt(served_pct, 1)} | {m['em_overall']}/{n} | "
@@ -235,7 +242,9 @@ def markdown_rows(tables: list[list[dict]]) -> str:
                 f"{fmt(m.get('selective_risk'))} | "
                 f"{fmt(m.get('marginal_risk'))} | {fmt(m.get('aurc'))} | "
                 f"{fmt(m.get('ece'))} | {m['rounds']} | "
-                f"{fmt(m['cost_usd'], 4)} | {'; '.join(notes) or '—'} |")
+                f"{fmt(m['cost_usd'], 4)} | "
+                f"{fmt(m['generator_input_tokens'])} | "
+                f"{fmt(m['generator_output_tokens'])} | {'; '.join(notes)} |")
     return "\n".join(lines) + "\n"
 
 

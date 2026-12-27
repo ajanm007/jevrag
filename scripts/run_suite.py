@@ -17,8 +17,10 @@ and a full-n projection including the CRC re-run; the remaining run is
 refused past ``--budget`` without ``--yes``), fail-closed (first 402 or any
 non-retryable generator error halts with rows-so-far kept).
 
-Money is printed at the dashboard-implied rate below, not at the pipeline
-module's 0.042 launch-pricing constant — the two differ and both are stated.
+Money is an estimated Jev-only charge at the dashboard-implied rate below,
+not the pipeline module's 0.042 launch-pricing constant or a provider invoice.
+Generator usage is reported separately; generator billing and total cost
+are unknown. The guard budgets only the Jev estimate.
 """
 
 from __future__ import annotations
@@ -65,6 +67,8 @@ from jevrag._vendor import selective as _selective  # noqa: E402
 #: TypeSafe stats lag). Differs from jevrag.decision's 0.042 launch-pricing
 #: constant on purpose; projections and prints here use this one, stated.
 SUITE_USD_PER_MTOK = 0.041
+# Distinguishes rows with separately attributed generator tokens.
+ACCOUNTING_SCHEMA = "separate-jev-generator-v1"
 
 GENERATOR_MODEL = "openai/gpt-4o-mini"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -389,6 +393,69 @@ def resolve_abst_thresholds(all_rows: list[dict], alpha: float) -> dict:
     return thresholds
 
 
+def _token_count(value) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def attributed_usage(row: dict) -> dict:
+    """Read new attribution or recover only what old v0.3 rows actually contain.
+
+    Legacy fixed rows incorrectly added generator prompt tokens to
+    jev_input_tokens. The selection trace gives the actual Jev subtotal.
+    If that trace is incomplete, do not display the mixed value as Jev cost.
+    Generator output tokens were never preserved in legacy rows.
+    """
+    reported = _token_count(row.get("jev_input_tokens"))
+    if "generator_usage" in row:
+        usage = row.get("generator_usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        return {"jev": reported,
+                "gen_input": _token_count(usage.get("input_tokens")),
+                "gen_output": _token_count(usage.get("output_tokens")),
+                "source": "separate"}
+
+    gen_input = None
+    if row.get("arm") == "fixed" or row.get("source") == "pipeline-fixed":
+        selection = row.get("selection")
+        rounds = selection.get("rounds") if isinstance(selection, dict) else None
+        calls = _token_count(row.get("selection_calls"))
+        recovered = None
+        if (isinstance(rounds, list) and calls is not None
+                and all(isinstance(r, dict) for r in rounds)):
+            counts = [_token_count(r.get("jev_input_tokens")) for r in rounds]
+            per_calls = [_token_count(r.get("jev_calls")) for r in rounds]
+            if (all(v is not None for v in counts + per_calls)
+                    and sum(per_calls) == calls):
+                recovered = sum(counts)
+        if (reported is not None and recovered is not None
+                and reported >= recovered):
+            # Bare-string/absent legacy usage was also counted as zero.
+            # A positive difference is recorded generator prompt usage.
+            gen_input = (reported - recovered) or None
+        else:
+            recovered = None
+        return {"jev": recovered, "gen_input": gen_input, "gen_output": None,
+                "source": "legacy-fixed-recovered" if recovered is not None
+                          else "legacy-fixed-unattributable"}
+    # Historical gated rows already excluded generator tokens from Jev.
+    # Stage values of zero may mean unmeasured; do not invent zero usage.
+    stage = row.get("stage")
+    gen_input = (_token_count(stage.get("gen_toks")) or None
+                 if isinstance(stage, dict) else None)
+    return {"jev": reported, "gen_input": gen_input, "gen_output": None,
+            "source": "legacy-gated"}
+
+
+def _sum_known(values) -> int | None:
+    values = list(values)
+    return sum(values) if values and all(v is not None for v in values) else None
+
+
+def _fmt_optional(value, digits: int = 4) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
 def split_metrics(rows: list[dict], abst_threshold: float | None) -> dict:
     """One result object per (arm, split): counts, EM/F1, AURC, ECE, risks.
 
@@ -400,6 +467,7 @@ def split_metrics(rows: list[dict], abst_threshold: float | None) -> dict:
     both classes; failures yield None ("n/a"), never a fabricated number.
     """
     ok = [r for r in rows if r.get("outcome") != "error"]
+    attributed = [attributed_usage(r) for r in ok]
     served = [r for r in ok if r["outcome"] == "answer"]
     withheld = [r for r in ok if r["outcome"] != "answer"]
     em = [bool(r.get("em", False)) for r in ok]
@@ -416,8 +484,14 @@ def split_metrics(rows: list[dict], abst_threshold: float | None) -> dict:
                           .get("rounds_used", r.get("rounds_used", 0))
                           or 0) for r in ok),
         "jev_calls": sum(int(r.get("jev_calls", 0)) for r in ok),
-        "jev_input_tokens": sum(int(r.get("jev_input_tokens", 0))
-                                for r in ok),
+        "jev_input_tokens": _sum_known(a["jev"] for a in attributed),
+        "generator_input_tokens": _sum_known(a["gen_input"] for a in attributed),
+        "generator_output_tokens": _sum_known(a["gen_output"] for a in attributed),
+        "accounting_sources": sorted({a["source"] for a in attributed}),
+        "jev_unknown_rows": sum(a["jev"] is None for a in attributed),
+        "generator_usage_unknown_rows": sum(
+            a["gen_input"] is None or a["gen_output"] is None
+            for a in attributed),
         "sel_live": sum(int(r.get("selection_calls", 0)) for r in ok),
         "sel_hits": sum(int((r.get("selection") or {}).get("cache_hits", 0))
                         for r in ok),
@@ -425,7 +499,12 @@ def split_metrics(rows: list[dict], abst_threshold: float | None) -> dict:
                                          r.get("wall_ms", 0.0)))
                              for r in ok) / len(ok) if ok else 0.0),
     }
-    m["cost_usd"] = suite_cost_usd(m["jev_input_tokens"])
+    # This is an estimated Jev-only charge, not a measured invoice or
+    # end-to-end cost. The generator's provider rate/billing is not known.
+    m["cost_usd"] = (suite_cost_usd(m["jev_input_tokens"])
+                     if m["jev_input_tokens"] is not None else None)
+    m["generator_cost_usd"] = None
+    m["total_cost_usd"] = None
     confs = [float(r["abstain"]["record"]["confidence"]) for r in ok
              if r.get("abstain")]
     if confs and len(confs) == len(ok):
@@ -485,17 +564,21 @@ def project_cost(finished: list[dict], remaining: dict[str, int]) -> dict:
     """
     proj = {}
     for arm, n_left in remaining.items():
-        toks = [int(r.get("jev_input_tokens", 0)) for r in finished
-                if r.get("arm") == arm]
-        per_q = (sum(toks) / len(toks)) if toks else 0.0
+        toks = [attributed_usage(r)["jev"] for r in finished
+                if r.get("arm") == arm and r.get("outcome") != "error"]
+        total = _sum_known(toks)
+        per_q = (total / len(toks)) if total is not None else None
+        projected = per_q * n_left if per_q is not None else None
         proj[arm] = {"per_q_tokens": per_q,
                      "n_left": n_left,
-                     "tokens": per_q * n_left,
-                     "usd": suite_cost_usd(int(per_q * n_left))}
-    arm_toks = sum(v["tokens"] for v in proj.values())
-    proj["total_usd"] = sum(v["usd"] for v in proj.values())
-    proj["total_tokens"] = arm_toks
-    return proj
+                     "tokens": projected,
+                     "usd": (suite_cost_usd(int(projected))
+                             if projected is not None else None)}
+    unknown = [arm for arm, v in proj.items() if v["tokens"] is None]
+    total_usd = None if unknown else sum(v["usd"] for v in proj.values())
+    total_tokens = None if unknown else sum(v["tokens"] for v in proj.values())
+    return {**proj, "unknown_arms": unknown, "total_usd": total_usd,
+            "total_tokens": total_tokens}
 
 
 def guard_or_resume(out_prefix: str, overwrite: bool,
@@ -513,7 +596,8 @@ def guard_or_resume(out_prefix: str, overwrite: bool,
     old_header, _ = load_result_rows(rows_path)
     old = old_header or {}
     keys = ("dataset", "pool_mode", "generator", "alpha", "per_round_k",
-            "candidate_pool_cap", "oversample", "rounds", "records_sha256")
+            "candidate_pool_cap", "oversample", "rounds", "records_sha256",
+            "accounting_schema")
     if all(old.get(k) == identity.get(k) for k in keys):
         return checked_out_paths(out_prefix, True)  # resolve only
     raise OverwriteRefused(
@@ -531,7 +615,7 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=None,
                     help="checkpoint: first N rows per split only")
     ap.add_argument("--budget", type=float, default=2.50,
-                    help="refuse the remaining run past this $ projection")
+                    help="refuse past this estimated Jev-only USD projection (not total billing)")
     ap.add_argument("--yes", action="store_true",
                     help="proceed past a budget refusal")
     ap.add_argument("--overwrite", action="store_true")
@@ -584,6 +668,7 @@ def main() -> int:
         "oversample": args.oversample,
         "rounds": args.rounds,
         "records_sha256": sha256_file(args.records),
+        "accounting_schema": ACCOUNTING_SCHEMA,
     })
     out_path, trace_path = paths["rows"], paths["trace"]
     old_header, done_rows = load_result_rows(out_path)
@@ -610,15 +695,17 @@ def main() -> int:
             if done_rows:
                 proj = project_cost(done_rows, remaining)
                 print(f"projection for remaining {sum(remaining.values())} "
-                      f"rows: {proj['total_tokens']:.0f} tokens = "
-                      f"${proj['total_usd']:.4f} (budget ${args.budget:.2f})",
+                      f"rows: {_fmt_optional(proj['total_tokens'], 0)} Jev tokens = "
+                      f"USD {_fmt_optional(proj['total_usd'])} estimated Jev-only "
+                      f"(generator billing unknown; Jev budget ${args.budget:.2f})",
                       flush=True)
-                if proj["total_usd"] > args.budget and not args.yes:
-                    print("REFUSED: projection exceeds --budget; pass --yes "
-                          "to proceed.", flush=True)
+                if (proj["total_usd"] is None
+                        or proj["total_usd"] > args.budget) and not args.yes:
+                    print("REFUSED: Jev-only projection exceeds --budget "
+                          "or is unknown; pass --yes to proceed.", flush=True)
                     return 3
             elif not args.yes:
-                print("no measured $/q yet (no finished rows): run a "
+                print("no estimated Jev-only USD/q yet (no finished rows): run a "
                       "--limit checkpoint first, or pass --yes.", flush=True)
                 return 3
 
@@ -652,6 +739,7 @@ def main() -> int:
                 "oversample": args.oversample, "rounds": args.rounds,
                 "records_file": str(args.records),
                 "records_sha256": sha256_file(args.records),
+                "accounting_schema": ACCOUNTING_SCHEMA,
                 "pipeline_sha256": sha256_file(
                     REPO_ROOT / "jevrag" / "pipeline.py"),
             }}, ensure_ascii=False) + "\n")
@@ -819,7 +907,10 @@ def main() -> int:
               f"sel_risk={m['selective_risk']} marg_risk={m['marginal_risk']} "
               f"AURC={m['aurc']} ECE={m['ece']} rounds={m['rounds']} "
               f"Jev {m['jev_calls']} calls "
-              f"(${m['cost_usd']:.4f})", flush=True)
+              f"(estimated Jev-only USD {_fmt_optional(m['cost_usd'])}; "
+              f"generator input/output tokens "
+              f"{m['generator_input_tokens']}/{m['generator_output_tokens']}; "
+              "generator billing unknown)", flush=True)
     if args.limit is not None:
         # Checkpoint projection for the full n (both splits, all arms,
         # gated_crc re-run of the report remainder included by construction).
@@ -831,15 +922,16 @@ def main() -> int:
             if (str(r["id"]), a) not in have:
                 left[a] = left.get(a, 0) + 1
         proj = project_cost(all_rows, left)
-        done_toks = sum(int(r.get("jev_input_tokens", 0)) for r in all_rows)
+        done_toks = _sum_known(attributed_usage(r)["jev"] for r in all_rows
+                               if r.get("outcome") != "error")
+        done_cost = suite_cost_usd(done_toks) if done_toks is not None else None
         print(f"checkpoint: {len(all_rows)} rows on disk "
-              f"(measured {done_toks} Jev tokens = "
-              f"${suite_cost_usd(done_toks):.4f} at "
-              f"${SUITE_USD_PER_MTOK}/MTok); "
+              f"(recorded Jev tokens {done_toks}; estimated Jev-only USD "
+              f"{_fmt_optional(done_cost)} at ${SUITE_USD_PER_MTOK}/MTok); "
               f"projection for remaining {sum(left.values())} rows: "
-              f"{proj['total_tokens']:.0f} tokens = "
-              f"${proj['total_usd']:.4f} "
-              f"(budget ${args.budget:.2f})", flush=True)
+              f"{_fmt_optional(proj['total_tokens'], 0)} Jev tokens = "
+              f"USD {_fmt_optional(proj['total_usd'])} estimated Jev-only "
+              f"(Jev budget ${args.budget:.2f}; generator billing unknown)", flush=True)
     # Degeneracy, per dataset (and per arm): pool growth AND evidence change.
     deg = degeneracy_report(all_rows)
     bad = {k: v for k, v in deg.items()

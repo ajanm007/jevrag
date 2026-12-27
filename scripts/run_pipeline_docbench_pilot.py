@@ -140,6 +140,15 @@ def stage_split(out: dict) -> dict:
         gen_toks = int(srec.get("input_tokens", 0)) - suff_toks
     else:
         suff_calls, suff_toks, gen_toks = 0, 0, 0
+    # In new pipeline rows the generator's accounting is explicit. The
+    # previous fixed branch set gen_toks=0 despite making a generator call.
+    if "generator_usage" in out:
+        usage = out["generator_usage"]
+        gen_toks = usage.get("input_tokens")
+        gen_output_toks = usage.get("output_tokens")
+    else:
+        gen_toks = max(gen_toks, 0) if out.get("sufficiency") else None
+        gen_output_toks = None
     if out.get("abstain"):
         arec = out["abstain"]["record"]
         abst_calls, abst_toks = 1, int(arec.get("input_tokens", 0))
@@ -149,7 +158,7 @@ def stage_split(out: dict) -> dict:
         "sel_live": sel_live, "sel_hits": sel_hits, "sel_toks": sel_toks,
         "suff_calls": suff_calls, "suff_toks": suff_toks,
         "abst_calls": abst_calls, "abst_toks": abst_toks,
-        "gen_toks": max(gen_toks, 0),
+        "gen_toks": gen_toks, "gen_output_toks": gen_output_toks,
     }
 
 
