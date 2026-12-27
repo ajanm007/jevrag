@@ -300,7 +300,7 @@ lower-is-better throughout.
 | [answer-abstain](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#answer-abstain--a-post-generation-grounding-check-benchmarked-against-a-free-alternative) | **n=300:** AURC **0.3498** (Jev) vs **0.3310** (logprob), p=0.493 | ECE **0.258** vs 0.488; Brier skill −0.05 vs −0.88 | **Tie — and the free signal is nominally ahead.** Jev is better calibrated than logprob on ECE (though its Brier skill is still slightly negative in absolute terms); passed-subset EM 0.583 vs 0.456 |
 | [cache-trust](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#cache-trust--extracted-from-real-prior-art-independently-corroborated) | easy AURC **0.146**; hard AURC **0.043** vs oracle 0.041 | Brier skill +0.96 (easy) | **Near-oracle in the hard region**; every error ran safe |
 | [pipeline memoization](#the-real-pipeline) *(new in v0.3)* | selection calls **−62.5%**, dollars **−35%**, outcomes identical — one document, best case | n/a | **Works; measured on one 7-question document, not a benchmark** |
-| Three-dataset suite (HotpotQA, MuSiQue, 2WikiMultihopQA; gated vs fixed-round, report half) | Wrong when answered: HotpotQA **47.8% vs 59.2%** (n=98), MuSiQue **47.1% vs 65.8%** (n=111), 2Wiki **29.7% vs 34.0%** (n=150); EM within two questions of fixed on all three; retrieval rounds **−40% / −22% / −30%**; Jev dollars **−29% / −2% / +11%** | Gated ECE 0.33 / 0.27 / 0.26; AURC 0.49 / 0.38 / 0.19 | **The gate filters wrong answers and saves rounds on all three datasets, but saves money only on HotpotQA.** HotpotQA and MuSiQue report halves are truncated (see below) |
+| Three-dataset suite (HotpotQA, MuSiQue, 2WikiMultihopQA; gated vs fixed-round, report half) | Wrong when answered: HotpotQA **47.8% vs 59.2%** (n=98), MuSiQue **47.1% vs 65.8%** (n=111), 2Wiki **29.7% vs 34.0%** (n=150); EM within two questions of fixed on all three; retrieval rounds **−40% / −22% / −30%**; Historical reported cost deltas **−29% / −2% / +11% (not valid Jev-only comparisons; see [correction](docs/results/v0.3/README.md#cost-accounting-correction))** | Gated ECE 0.33 / 0.27 / 0.26; AURC 0.49 / 0.38 / 0.19 | **The gate filters wrong answers and saves rounds on all three datasets. Cost advantage is unverified.** HotpotQA and MuSiQue report halves are truncated (see below) |
 | CRC calibration (α = 0.3; calibrate half → report half) | HotpotQA: answered **9/98**, 5 wrong (marginal risk 0.051); MuSiQue: answered **0/111**; 2Wiki: answered **141/150**, conditional risk 0.326, marginal risk **0.307** | CRC-arm ECE 0.33 / 0.28 / 0.26 | **The marginal-risk target is met, or within sampling noise on 2Wiki, but on HotpotQA and MuSiQue only by almost never answering.** Jev confidence is too poorly calibrated there for a 30% target at useful coverage |
 | Shift test (rule calibrated on one dataset, applied to others' report halves) | HotpotQA-calibrated rule (answer-abstain threshold 0.98) on MuSiQue / 2Wiki: answered **3/111 and 12/150, none wrong**. Reverse, 2Wiki-calibrated (threshold 0.09) on HotpotQA / MuSiQue: answered 93% / 94%, **59% / 63% wrong** against a 30% target | n/a | **A rule calibrated on the hard dataset transfers safely but answers almost nothing; a rule calibrated on the easy one does not survive the shift.** Single-source shift (difficulty more than task type) |
 
@@ -631,14 +631,17 @@ python scripts/shift_test.py --source outputs/hotpotqa.jsonl \
   `python -c "import sys;L=open(sys.argv[1],encoding='utf-8').read().splitlines()[1:];open(sys.argv[2],'w',encoding='utf-8',newline='\n').write('\n'.join(L)+'\n')" hotpotqa_pool.jsonl pool_fixed.jsonl`.
   Always pass `--pool-file` explicitly, because a relative `pool_file` in the
   records header resolves against the working directory.
-- **Cost and time.** The published rows used about $0.85 of Jev input tokens at
-  the dashboard-implied rate of $0.041 per million. Repeated 50-question
-  checkpoints and one run lost to a notebook timeout cost more, and generator
-  (OpenRouter) spend was not measured. Expect roughly an hour per dataset.
+- **Cost and time.** The original aggregate was about $0.85, priced at a
+  dashboard-implied $0.041 per million tokens, but it mixed fixed-arm generator
+  prompt tokens into the Jev count. See the [correction](docs/results/v0.3/README.md#cost-accounting-correction);
+  actual Jev-only costs are not verified from the committed aggregates.
+  Repeated checkpoints and a run lost to timeout cost more, and generator
+  billing was not measured. The original runs took roughly an hour per dataset.
 - **Halting and resuming.** If the generator account runs out of credit, the
-  run halts instead of falling back, keeps the rows already written, and the
-  same command resumes from them. That is how the HotpotQA and MuSiQue report
-  halves ended up truncated.
+  run halts instead of falling back and keeps the rows already written. The
+  same command resumes only when output identity (including accounting
+  schema) matches. That is how the historical HotpotQA and MuSiQue report
+  halves ended up truncated; do not append new-schema rows to them.
 
 ---
 

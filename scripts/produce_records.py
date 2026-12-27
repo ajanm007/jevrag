@@ -147,9 +147,12 @@ def make_answer_fn(client, model: str, template: str,
         )
         answer = (resp.choices[0].message.content or "").strip()
         usage = getattr(resp, "usage", None)
+        # Missing provider usage is unknown. The legacy primitive handoff
+        # still accepts it as unavailable (0 in the legacy combined field);
+        # pipeline.generator_usage preserves the distinction.
         return answer, {
-            "input_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
-            "output_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+            "input_tokens": getattr(usage, "prompt_tokens", None),
+            "output_tokens": getattr(usage, "completion_tokens", None),
         }
 
     return answer_fn

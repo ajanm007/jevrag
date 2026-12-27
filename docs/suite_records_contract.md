@@ -80,9 +80,16 @@ Given `--out-prefix P`, the runner writes `P.jsonl` and `P.trace.json`.
 - **`P.jsonl`**: a header, then one row per (question, arm). The header
   records `dataset`, `pool_mode`, `generator`, `alpha`, `per_round_k`,
   `candidate_pool_cap`, `grid_source`, `oversample`, `rounds`, `records_file`,
-  `records_sha256` and `pipeline_sha256`. Each row carries the pipeline's own
-  row keys plus `arm`, `split`, `dataset`, `hops`, `em`, `f1`,
-  `matched_alias` and a per-stage Jev call and token split under `stage`.
+  `records_sha256`, `pipeline_sha256` and `accounting_schema`. Each row carries
+  the pipeline's own row keys plus `arm`, `split`, `dataset`, `hops`, `em`, `f1`,
+  `matched_alias` and a per-stage call/token split under `stage`. The
+  `separate-jev-generator-v1` schema keeps `jev_input_tokens` decision-only
+  and records generator input/output usage in `generator_usage` (null if
+  unavailable; an explicit zero is preserved). `cost_usd` in the trace is an
+  estimated Jev-only amount, not total billing; generator and total costs
+  are null until a provider bill is known. Unknown per-row usage is never
+  treated as zero by the summary. See the [historical correction](results/v0.3/README.md#cost-accounting-correction)
+  before interpreting legacy outputs.
   `gated_crc` rows also carry `crc_spec_sha`.
 - **`P.trace.json`**: `abst_thresholds` per arm and `metrics` per
   `arm/split`. It is written only when a run finishes normally, so a halted run
@@ -93,7 +100,7 @@ Given `--out-prefix P`, the runner writes `P.jsonl` and `P.trace.json`.
   and `fixed` only.
 - **Resume and overwrite**: an existing non-empty output is refused unless its
   header has the same run identity (dataset, pool mode, generator, alpha, grid,
-  oversample, rounds, records hash), in which case the runner appends only the
+  oversample, rounds, records hash, accounting schema), in which case the runner appends only the
   missing (question, arm) pairs. Anything else needs `--overwrite`.
 - **Failure**: the first generator error, including an HTTP 402 when the
   generator account is out of credit, halts the run. Rows already written are

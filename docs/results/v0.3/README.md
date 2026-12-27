@@ -32,7 +32,41 @@ report halves stop at 98 and 111 questions. Their `.trace.json` files predate
 the halt (they are checkpoint traces), which is why `suite_tables.md` rebuilds
 the CRC threshold from the calibrate rows and says so in its notes column.
 
+## Cost accounting correction
+
+The original v0.3 table is preserved as the historical artifact, not a
+corrected invoice or cost comparison. In the original code, the fixed arm
+added generator **prompt** tokens to `jev_input_tokens` and then the suite
+priced that mixed field at the Jev rate. The gated arm counted only Jev
+decision tokens in the same field. Therefore the table's fixed-arm dollar
+cells and the previously reported −29% / −2% / +11% deltas are not valid
+Jev-only comparisons. They must not be cited as cost evidence. This does not
+change the recorded outcomes or counts of retrieval rounds.
+
+No original rows were available for this correction; no values have been
+invented or retroactively overwritten. With the exact files (hashes above),
+the historical fixed-arm Jev tokens can be recovered from the complete
+`selection.rounds[].jev_input_tokens` trace. The difference from the old
+mixed field is the recorded generator input usage, when positive. For the
+legacy gated arm the Jev field was already separate and the positive
+`stage.gen_toks` value records generator input tokens. Legacy rows did not
+preserve generator output tokens or provider billing; a zero legacy generator
+count may also mean unavailable usage. A complete end-to-end dollar
+comparison cannot be reconstructed from the committed aggregates.
+
+The current runner writes `generator_usage` (input/output counts, null for
+unknown) separately and labels its dollar cells as **estimated Jev-only USD**
+at the stated historical rate. The current table tool can recover old fixed
+Jev attribution from its trace, or prints n/a when incomplete. It does not
+guess generator rates or total billed cost. New records carry an accounting
+schema identifier and cannot silently append to old-schema experiments.
+Keep the old JSONL and table unchanged; use a new prefix for fresh runs.
+
 ## Regenerating
+
+With the original source files, the current reporter will regenerate the
+risk/round counts and **correctly attribute** recoverable Jev costs; its
+new cost columns intentionally differ from the original table.
 
 ```bash
 python scripts/suite_table.py hotpotqa_halted_n98.jsonl musique_halted_n111.jsonl twowiki_n150.jsonl
