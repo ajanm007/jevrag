@@ -374,3 +374,40 @@ def test_degeneracy_report_both_fractions():
     assert g["frac_no_new"] == 0.5
     assert g["frac_same_evidence"] == 1.0  # evidence never changes
     assert rep["all"]["frac_no_new"] == 0.5
+
+
+
+def test_crc_key_scheme_prevents_text_keyed_resume(tmp_path, monkeypatch):
+    _stub_backends(monkeypatch)
+    rec = _fixture_records(tmp_path / "r.jsonl", "per_question")
+    out = str(tmp_path / "out")
+    argv = ("--records", str(rec), "--out-prefix", out, "--limit", "1",
+            "--with-crc", "--allow-degenerate")
+    assert _run_main(monkeypatch, *argv) == 0
+    path = tmp_path / "out.jsonl"
+    header, rows = suite.load_result_rows(path)
+    assert header["crc_key_scheme"] == "question-id-v1"
+    crc_rows = [r for r in rows if r["arm"] == "gated_crc"]
+    assert crc_rows
+    for row in crc_rows:
+        assert row["thresholds"][suite.JOINT_ABSTAIN]["key_scheme"] == "question-id-v1"
+        assert row["thresholds"][suite.JOINT_SUFFICIENCY]["key_scheme"] == "question-id-v1"
+    # A legacy result with the *current accounting schema* must not append
+    # ID-keyed decisions, even if the calibration hash happens to be identical.
+    del header["crc_key_scheme"]
+    path.write_text("\n".join(json.dumps(r) for r in [
+        {"__header__": header}, *rows]) + "\n", encoding="utf-8")
+    old_bytes = path.read_bytes()
+    with pytest.raises(suite.OverwriteRefused, match="DIFFERENT run"):
+        _run_main(monkeypatch, *argv)
+    assert path.read_bytes() == old_bytes
+
+
+def test_suite_ids_unique_after_string_canonicalization(tmp_path):
+    path = _fixture_records(tmp_path / "r.jsonl", "per_question")
+    entries = [json.loads(line) for line in path.read_text().splitlines()]
+    entries[1]["id"] = 1
+    entries[2]["id"] = "1"
+    path.write_text("\n".join(map(json.dumps, entries)) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate id"):
+        suite.load_suite_records(path)

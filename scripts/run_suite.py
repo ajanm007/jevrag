@@ -52,6 +52,7 @@ from jevrag.decision import JevDecision  # noqa: E402
 from jevrag.eval.calibration import expected_calibration_error  # noqa: E402
 from jevrag.eval.crc import crc_readout  # noqa: E402
 from jevrag.pipeline import (  # noqa: E402
+    CRC_KEY_SCHEME,
     JOINT_ABSTAIN,
     JOINT_SUFFICIENCY,
     CrcSpec,
@@ -143,11 +144,14 @@ def load_suite_records(path: str | Path) -> tuple[dict, list[dict]]:
             if key not in r:
                 raise ValueError(f"{path}: row missing {key!r}: "
                                  f"{str(r)[:100]}")
-        if r["id"] in seen_ids:
+        key = str(r["id"])
+        if r["id"] is None or not key:
+            raise ValueError(f"{path}: empty question id")
+        if key in seen_ids:
             raise ValueError(f"{path}: duplicate id {r['id']!r}")
         if r["split"] not in ("calibrate", "report"):
             raise ValueError(f"{path}: row {r['id']} bad split {r['split']!r}")
-        seen_ids.add(str(r["id"]))
+        seen_ids.add(key)
         if header["pool_mode"] == "per_question":
             paras = r.get("paragraphs") or []
             if not paras:
@@ -203,7 +207,9 @@ def crc_spec_sha(specs: dict, rules: dict, alpha: float) -> str:
     derived thresholds. Stored on every gated_crc row; on resume a
     gated_crc row counts as finished only if its sha matches the current
     calibration, so a checkpoint's few-row specs can never silently mix
-    with the full run's operating point.
+    with the full run's operating point. The deployment key scheme is
+    versioned separately in the result header/resume identity: this hash
+    describes calibration and stays stable for historical offline readouts.
     """
     canonical = {
         "alpha": alpha,
@@ -597,7 +603,7 @@ def guard_or_resume(out_prefix: str, overwrite: bool,
     old = old_header or {}
     keys = ("dataset", "pool_mode", "generator", "alpha", "per_round_k",
             "candidate_pool_cap", "oversample", "rounds", "records_sha256",
-            "accounting_schema")
+            "accounting_schema", "crc_key_scheme")
     if all(old.get(k) == identity.get(k) for k in keys):
         return checked_out_paths(out_prefix, True)  # resolve only
     raise OverwriteRefused(
@@ -669,6 +675,7 @@ def main() -> int:
         "rounds": args.rounds,
         "records_sha256": sha256_file(args.records),
         "accounting_schema": ACCOUNTING_SCHEMA,
+        "crc_key_scheme": CRC_KEY_SCHEME,
     })
     out_path, trace_path = paths["rows"], paths["trace"]
     old_header, done_rows = load_result_rows(out_path)
@@ -740,6 +747,7 @@ def main() -> int:
                 "records_file": str(args.records),
                 "records_sha256": sha256_file(args.records),
                 "accounting_schema": ACCOUNTING_SCHEMA,
+                "crc_key_scheme": CRC_KEY_SCHEME,
                 "pipeline_sha256": sha256_file(
                     REPO_ROOT / "jevrag" / "pipeline.py"),
             }}, ensure_ascii=False) + "\n")
