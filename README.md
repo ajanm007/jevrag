@@ -1,21 +1,70 @@
 # JevRAG
 
-**A common decision substrate for RAG (retrieval-augmented generation) pipelines** — a shared abstraction, a swappable decision backend, and a calibration-first evaluation harness.
+**Make RAG decisions measurable, not just heuristic.**
+
+JevRAG is a Python decision layer for retrieval-augmented generation. It turns
+"should I retrieve again, trust this cache hit, or answer?" into explicit,
+confidence-scored actions that you can evaluate, calibrate and replay.
+
+[![PyPI](https://img.shields.io/pypi/v/jevrag)](https://pypi.org/project/jevrag/)
+[![Tests](https://github.com/ajanm007/jevrag/actions/workflows/tests.yml/badge.svg)](https://github.com/ajanm007/jevrag/actions/workflows/tests.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 ```
 state → Decision → confidence → action
 ```
 
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![Tests](https://github.com/ajanm007/jevrag/actions/workflows/tests.yml/badge.svg) ![Version](https://img.shields.io/badge/version-v0.3.0-blue)
+- **Control the pipeline:** five decision points, one backend interface;
+  Jev and a logprob-based alternative are implemented.
+- **Measure before deploying:** risk–coverage, AURC, calibration, conformal
+  risk control (CRC) and fixed-round baselines.
+- **Keep the evidence:** per-question records, retriever/gate traces and
+  separate generator/Jev token accounting on current source.
+
+### Try it without an API key
 
 ```bash
 pip install jevrag
-# or with uv:
-uv add jevrag              # in a uv project
-uvx jevrag --help          # run the CLI once, no install
 ```
 
-See [Quickstart](#quickstart) for keys and a first run.
+```python
+from jevrag.eval.crc import crc_calibrate, crc_answered
+
+# Synthetic calibration scores and correctness labels (not a benchmark).
+rule = crc_calibrate(
+    [0.95, 0.90, 0.70, 0.40, 0.20],
+    [1, 1, 0, 0, 0],
+    alpha=0.4,
+    keys=["cal-1", "cal-2", "cal-3", "cal-4", "cal-5"],
+)
+print(crc_answered([0.92, 0.55], ["new-1", "new-2"],
+                   rule["threshold"]).tolist())
+# [True, False] — answer, abstain
+```
+
+This is a key-free example of the gate's decision rule, not a claim of
+40% conditional-error control. CRC targets expected marginal risk
+(P(answered AND wrong)); the conditional error rate may be higher. See
+[the CRC section](#the-crc-calibration-layer).
+
+**What the experiments show:** a historical 700-question HotpotQA
+sufficiency study used 38.5% fewer retrieval rounds, with no statistically
+significant accuracy difference observed (not proof of equivalence).
+The later three-dataset suite found fewer retrieval rounds but uneven
+confidence calibration and weak threshold transfer under shift. Total
+dollar savings are not established. [Results and limitations](#results-at-a-glance)
+· [Source artifact provenance](docs/results/v0.3/README.md).
+
+For the latest source (including the CRC deployment/replay key fix and
+accounting corrections), clone the repository and use `pip install -e .`.
+The published v0.3.0 package and historical experiments predate these fixes.
+
+[Quickstart for live experiments](#quickstart) · [Architecture](#the-idea) ·
+[Reproduction](#reproducing-this) · [Five primitives](#whats-actually-built-and-proven-so-far)
+
+<details>
+<summary>Implemented primitives and research status</summary>
 
 | Decision | Shape | Status |
 |---|---|---|
@@ -26,8 +75,10 @@ See [Quickstart](#quickstart) for keys and a first run.
 | [cache-trust](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#cache-trust--extracted-from-real-prior-art-independently-corroborated) | one-shot, structural state | ✅ Extracted · independently corroborated |
 | [the real pipeline](#the-real-pipeline) | all five, chained | ✅ Live · two real end-to-end runs, CRC-opt-in verified |
 | [CRC calibration layer](#the-crc-calibration-layer) | per-decision threshold | ✅ Built · one real bug found, fixed, and disclosed |
-| [a second Decision backend](#a-second-decision-backend) | logprob, zero-cost | ✅ Built · proves the abstraction generalizes to backends too |
+| [a second Decision backend](#a-second-decision-backend) | logprob, no extra Jev call | ✅ Built · proves the abstraction generalizes to backends too |
 | [shadow / observe mode](#shadow--observe-mode) | challenger comparison | ✅ Built · real what-if run against production |
+
+</details>
 
 Per-primitive results and caveats live in [docs/primitives.md](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md);
 the summary table is [Results at a glance](#results-at-a-glance).
@@ -136,13 +187,14 @@ jevrag eval sufficiency --dataset hotpotqa \
 ```
 
 The first command makes real Jev + generator calls for 20 HotpotQA
-questions (cheap — a few cents) and writes two JSONL files under
+questions (uses paid API calls; confirm your budget first) and writes two
+JSONL files under
 `records/`. The second reads them back and prints the full report:
 accuracy, calibration (ECE/Brier), a risk-coverage table, and a cost
 breakdown — the same report shape the full n=700 results below came
 from, just on a smaller, faster sample. Drop `--limit 20` (and switch
-`--split val` to `--split test`) to reproduce the real headline numbers,
-though that means the full 700-question run.
+`--split val` to `--split test`) to rerun the full 700-question protocol,
+though provider/model revisions and stochastic generation can change the numbers.
 
 No Jev key yet? The `jevrag eval` commands never call a model
 themselves — they only read a records file and report on it — so if you
@@ -294,14 +346,14 @@ lower-is-better throughout.
 
 | Decision | Headline result | Calibration | Verdict |
 |---|---|---|---|
-| [evidence-sufficiency](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#evidence-sufficiency-n700-test-questions--the-headline-result) | EM **0.4129** gated vs 0.4057 baseline (p=0.36 McNemar, n.s.); retrieval rounds **−38.5%** | ECE 0.3322 | **Tie on accuracy at −38.5% retrieval.** The real result |
+| [evidence-sufficiency](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#evidence-sufficiency-n700-test-questions--the-headline-result) | EM **0.4129** gated vs 0.4057 baseline (p=0.36 McNemar, n.s.); retrieval rounds **−38.5%** | ECE 0.3322 | **38.5% fewer rounds; no statistically significant accuracy difference detected.** |
 | [chunk-boundary](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#chunk-boundary--the-generalization-test) | Wikipedia AURC **0.2798** vs cosine 0.2894 | ECE 0.087 | **Tie** on ranking; calibration far better than sufficiency |
 | [context-selection](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#context-selection--wrapped-vs-rebuilt-on-two-real-benchmarks) | HotpotQA AURC **0.5412** vs 0.5550 (p=0.038); SciFact NDCG@10 0.7479 vs 0.7390 (p=0.234, n.s.) | ECE 0.1542 | **Small real edge on HotpotQA only** — does not hold on SciFact |
 | [answer-abstain](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#answer-abstain--a-post-generation-grounding-check-benchmarked-against-a-free-alternative) | **n=300:** AURC **0.3498** (Jev) vs **0.3310** (logprob), p=0.493 | ECE **0.258** vs 0.488; Brier skill −0.05 vs −0.88 | **Tie — and the free signal is nominally ahead.** Jev is better calibrated than logprob on ECE (though its Brier skill is still slightly negative in absolute terms); passed-subset EM 0.583 vs 0.456 |
 | [cache-trust](https://github.com/ajanm007/jevrag/blob/master/docs/primitives.md#cache-trust--extracted-from-real-prior-art-independently-corroborated) | easy AURC **0.146**; hard AURC **0.043** vs oracle 0.041 | Brier skill +0.96 (easy) | **Near-oracle in the hard region**; every error ran safe |
 | [pipeline memoization](#the-real-pipeline) *(new in v0.3)* | selection calls **−62.5%**, dollars **−35%**, outcomes identical — one document, best case | n/a | **Works; measured on one 7-question document, not a benchmark** |
 | Three-dataset suite (HotpotQA, MuSiQue, 2WikiMultihopQA; gated vs fixed-round, report half) | Wrong when answered: HotpotQA **47.8% vs 59.2%** (n=98), MuSiQue **47.1% vs 65.8%** (n=111), 2Wiki **29.7% vs 34.0%** (n=150); EM within two questions of fixed on all three; retrieval rounds **−40% / −22% / −30%**; Historical reported cost deltas **−29% / −2% / +11% (not valid Jev-only comparisons; see [correction](docs/results/v0.3/README.md#cost-accounting-correction))** | Gated ECE 0.33 / 0.27 / 0.26; AURC 0.49 / 0.38 / 0.19 | **The gate filters wrong answers and saves rounds on all three datasets. Cost advantage is unverified.** HotpotQA and MuSiQue report halves are truncated (see below) |
-| CRC calibration (α = 0.3; calibrate half → report half) | HotpotQA: answered **9/98**, 5 wrong (marginal risk 0.051); MuSiQue: answered **0/111**; 2Wiki: answered **141/150**, conditional risk 0.326, marginal risk **0.307** | CRC-arm ECE 0.33 / 0.28 / 0.26 | **The marginal-risk target is met, or within sampling noise on 2Wiki, but on HotpotQA and MuSiQue only by almost never answering.** Jev confidence is too poorly calibrated there for a 30% target at useful coverage |
+| CRC calibration (α = 0.3; calibrate half → report half) | HotpotQA: answered **9/98**, 5 wrong (marginal risk 0.051); MuSiQue: answered **0/111**; 2Wiki: answered **141/150**, conditional risk 0.326, marginal risk **0.307** | CRC-arm ECE 0.33 / 0.28 / 0.26 | **Historical observed marginal risk is near/below the target, but on HotpotQA and MuSiQue only by almost never answering; not a fresh guarantee.** Jev confidence is too poorly calibrated there for a 30% target at useful coverage |
 | Shift test (rule calibrated on one dataset, applied to others' report halves) | HotpotQA-calibrated rule (answer-abstain threshold 0.98) on MuSiQue / 2Wiki: answered **3/111 and 12/150, none wrong**. Reverse, 2Wiki-calibrated (threshold 0.09) on HotpotQA / MuSiQue: answered 93% / 94%, **59% / 63% wrong** against a 30% target | n/a | **A rule calibrated on the hard dataset transfers safely but answers almost nothing; a rule calibrated on the easy one does not survive the shift.** Single-source shift (difficulty more than task type) |
 
 **What the v0.3 suite is, and is not.** It measures how the evidence-sufficiency
@@ -328,14 +380,17 @@ deliberately narrow, and its limits are part of the result:
 - **Shift test.** A single-source shift (calibrate on HotpotQA) across closed-pool
   multi-hop datasets: a shift in difficulty more than in task type.
 - **Known limitations.**
-  - The CRC tie-break is keyed by question text at deploy time and by question id
-    at calibration time, and recorded CRC-arm confidences already carry the
-    deploy-time shift. The CRC rows above are therefore read as the arm's live
-    decision (answered iff the recorded confidence is at or above the recorded
-    threshold), not through the id-keyed readout used for the gated arm. At tied
-    confidences (they are quantized to two decimals) the shift-test answered
-    counts depend on the tie-break convention; no answered question was wrong
-    either way. Unifying the keys is a later release.
+  - **Historical CRC key mismatch.** Those v0.3 runs keyed deployment
+    jitter by question text but calibration and replay by question ID.
+    In current source, both deployed joints bind the stable ID per query,
+    matching calibration/replay without adding IDs to model prompts.
+    The historical CRC rows above still describe the decisions actually
+    recorded (decision-space confidence compared with the recorded
+    threshold), not what the repaired policy would have done. Their raw
+    files are unavailable here, so corrected outcome/round/risk counts
+    have not been measured. New runs record `crc_key_scheme=question-id-v1`
+    and cannot resume older text-keyed files; use a new output prefix.
+    See [the correction](docs/results/v0.3/README.md#crc-key-parity-correction).
   - The shared HotpotQA pool file carries a header row that the suite runner's
     loader rejects, and a relative `pool_file` in the records header resolves
     against the working directory; the Kaggle notebook strips the header and
@@ -441,40 +496,43 @@ own `--help` for CRC-alpha flags, `--repeats`, and document overrides).
 ### The CRC calibration layer
 
 Every result above uses a single threshold per decision, picked by
-coverage target or by hand. `jevrag/eval/crc.py` adds a real
-alternative: conformal risk control (Angelopoulos et al. 2022) —
-state an acceptable error rate (`alpha`), get back the threshold whose
-*expected* risk is bounded by it, instead of guessing a cutoff and
-hoping.
+coverage target or by hand. `jevrag/eval/crc.py` adds [conformal risk
+control (Angelopoulos et al., ICLR 2024)](https://arxiv.org/abs/2208.02814):
+choose a target expected marginal loss (`alpha`) and calibrate the
+decision threshold on labeled records. The bound requires the method's
+assumptions, including exchangeable calibration/test examples and a
+bounded monotone loss. It is not a per-split guarantee or a guarantee
+under distribution shift.
 
-**Vendored, then a real bug found on real data, then fixed — and fixing
-it surfaced something more important than the bug itself.** The pure
-CRC math ported cleanly from prior art (same pattern as `selective.py`).
-Run on real sufficiency records, the guarantee held at alpha=0.30 but
-failed at alpha=0.10/0.20 — root-caused to Jev's confidence being
-2-decimal quantized, which breaks the naive threshold-comparison
-read-out under ties (the rank-selected cutoff was right; the
-`score >= threshold` rule over-answered whenever many rows tied at that
-value). Fixed with a deterministic per-row tie-break.
+**A tie-handling bug found on real records.** An earlier sufficiency
+experiment reported a mismatch between the intended cutoff and the
+observed error at alpha=0.10 and 0.20 (not at 0.30). Jev confidence
+was quantized to two decimals: the rank-selected cutoff was correct,
+but a plain `score >= threshold` over-answered rows tied at the
+cutoff. A deterministic per-row tie-break repaired this rank/value
+mismatch. The later deployment/replay key mismatch is a separate issue
+(see [v0.3 provenance](docs/results/v0.3/README.md#crc-key-parity-correction)).
 
-**Re-verifying the fix surfaced a real methodological correction, not
-just a passing test:** CRC's actual guarantee bounds *marginal* risk
-(`P(answered AND wrong)`), not the *conditional* risk
-(`P(wrong | answered)`) every report — including the original prior
-art's own — had been comparing against alpha. They're different
-numbers. On real held-out data at alpha=0.10: conditional risk read
-0.14 (over budget), marginal risk read 0.017 (comfortably under). Both
-numbers are correct; conflating them makes a working guarantee look
-broken. Across 191 independent tie-break realizations, the marginal
-guarantee held **100% of the time at every alpha tested**; the
-conditional number (the one people actually want — "if I answer, how
-often am I wrong") did not, and getting *that* bounded reliably needs a
-different method. `crc_calibrate`/`crc_readout` now return both numbers
-explicitly, never blended into one "risk."
+**Marginal risk is not selective risk.** The CRC loss here is
+`1{answered AND wrong}`, not error conditional on answering. On the
+historical held-out sufficiency split at alpha=0.10, the reported
+conditional error was 0.14 and marginal error was 0.017. The archived
+README ([original documentation commit](https://github.com/ajanm007/jevrag/commit/e14ec63eccc285e4aba0477a5e76509dcad7d98c))
+also reported observed marginal error at or below the target in 191
+tie-break variants over the same calibration/report split. This was a
+sensitivity check, not 191 independent test sets. The historical text
+mentions alpha values 0.10, 0.20 and 0.30; it does not document the exact
+sweep, held-out sample size, seeds, generator script, or raw rows for
+that check. These archived numbers have not been independently
+reproduced and do not establish a guarantee on fresh data. Conditional
+error requires a separate control method. `crc_calibrate` and
+`crc_readout` expose the two risk readings separately.
 
-A note on this was also left in the upstream research repo this method
-was vendored from, since the same conflation applies to its own
-published results, not just JevRAG's reuse of it.
+**Current source API:** CRC-enabled `answer_question` and
+`run_pipeline` require a non-empty, stable question ID matching the
+calibration/replay key. Batches additionally reject duplicate IDs after
+string conversion. Do not use a display-text hash in one path and an
+ID in another. Non-CRC behavior is unchanged.
 
 ### A second Decision backend
 
@@ -640,7 +698,7 @@ python scripts/shift_test.py --source outputs/hotpotqa.jsonl \
 - **Halting and resuming.** If the generator account runs out of credit, the
   run halts instead of falling back and keeps the rows already written. The
   same command resumes only when output identity (including accounting
-  schema) matches. That is how the historical HotpotQA and MuSiQue report
+  and CRC key schemas) matches. The historical HotpotQA and MuSiQue report
   halves ended up truncated; do not append new-schema rows to them.
 
 ---
@@ -740,8 +798,8 @@ guarantee needed a real correction mid-build — both are findings, not
 defects).
 
 **Still open:** the known suite issues listed under "Known limitations"
-above (the pool-file header and path handling, retry of error rows on
-resume, and the CRC tie-break keying); full 250/250 splits on every
+above (the pool-file header and path handling and retry of error rows on
+resume); rerunning CRC with unified keys; full 250/250 splits on every
 dataset; open-domain retrieval (NQ, TriviaQA); `crc_conditional`;
 LangChain and LlamaIndex adapters; RAGTruth and CRAG; chunk-boundary
 inside the suite; selection-cache persistence; and HotpotQA validation

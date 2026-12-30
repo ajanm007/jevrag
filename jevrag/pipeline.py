@@ -113,6 +113,10 @@ JOINT_CACHE = "cache_trust"
 #: their default thresholds; selection-as-CRC is a noted alternative, not built.
 CRC_JOINTS = (JOINT_SUFFICIENCY, JOINT_ABSTAIN)
 
+#: The live key must match the calibration/replay keys (stable question IDs).
+#: Recorded on new suite outputs so older text-keyed runs cannot be resumed.
+CRC_KEY_SCHEME = "question-id-v1"
+
 #: Candidate pool ceiling per retrieval call (budget-derived: the filter asks
 #: one Jev call per candidate, so the pool is the per-round cost dial).
 DEFAULT_CANDIDATE_POOL_CAP = 20
@@ -201,7 +205,7 @@ class PipelineContext:
     per_round_k: int
     crc_rules: dict[str, CrcRule] = field(default_factory=dict)
     joint_modes: dict[str, dict[str, Any]] = field(default_factory=dict)
-    sufficiency_decision: Decision | None = None  # CRC-wrapped or raw
+    sufficiency_decision: Decision | None = None  # raw; CRC binds per question
     abstain_decision: Decision | None = None
     ingestion_trace: dict[str, Any] = field(default_factory=dict)
     evidence_log: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -284,15 +288,22 @@ class _CrcShiftDecision:
         return DecisionResult(result=shifted, confidence=shifted, metadata=md)
 
 
-def _question_key(state: Any, questions: list[TypedQuestion]) -> str:
-    """CRC row key: the question text. Stable across rounds and joints;
-    unique per question within a run (asserted at build)."""
-    _ = questions
-    if not isinstance(state, dict) or "question" not in state:
-        raise ValueError(
-            "CRC adapter expects primitive state dicts carrying 'question'."
-        )
-    return str(state["question"])
+def _crc_for_question(
+    decision: Decision | None, rule: CrcRule | None, question_id: str
+) -> Decision | None:
+    """Bind the same per-row ID used for calibration and offline replay.
+
+    The adapter is created per query, not stored as mutable state on a shared
+    context. The primitive/backend still sees exactly its original state;
+    the ID is used only for the local deterministic tie-break.
+    """
+    if rule is None or rule.abstain_all:
+        return decision
+    if not question_id:
+        raise ValueError("CRC requires a non-empty question ID.")
+    return _CrcShiftDecision(
+        decision, rule.threshold, lambda _state, _questions: question_id
+    )
 
 
 def normalize_query(query: str) -> str:
@@ -838,14 +849,14 @@ def _assemble_context(
             # confidences in records. Traced, not silent.
             joint_modes[JOINT_SUFFICIENCY] = {
                 "mode": "crc-abstain-all", "alpha": rule.alpha,
+                "key_scheme": CRC_KEY_SCHEME,
                 "threshold": None, "k_hat": None, "n_cal": rule.n_cal,
             }
             suff_threshold = None
         else:
-            suff_decision = _CrcShiftDecision(
-                config.sufficiency_decision, rule.threshold, _question_key)
             joint_modes[JOINT_SUFFICIENCY] = {
                 "mode": "crc", "alpha": rule.alpha,
+                "key_scheme": CRC_KEY_SCHEME,
                 "threshold": rule.threshold,
                 "threshold_score": rule.threshold_score,
                 "k_hat": rule.k_hat, "n_cal": rule.n_cal,
@@ -862,14 +873,14 @@ def _assemble_context(
         if rule.abstain_all:
             joint_modes[JOINT_ABSTAIN] = {
                 "mode": "crc-abstain-all", "alpha": rule.alpha,
+                "key_scheme": CRC_KEY_SCHEME,
                 "threshold": None, "k_hat": None, "n_cal": rule.n_cal,
             }
             abst_threshold: float = float("inf")  # nothing clears it
         else:
-            abst_decision = _CrcShiftDecision(
-                config.abstain_decision, rule.threshold, _question_key)
             joint_modes[JOINT_ABSTAIN] = {
                 "mode": "crc", "alpha": rule.alpha,
+                "key_scheme": CRC_KEY_SCHEME,
                 "threshold": rule.threshold,
                 "threshold_score": rule.threshold_score,
                 "k_hat": rule.k_hat, "n_cal": rule.n_cal,
@@ -895,9 +906,9 @@ def build_pipeline(config: PipelineConfig, doc_id: str,
                    pages: list[dict[str, Any]]) -> PipelineContext:
     """Build once: ingest -> index -> CRC rules -> wrapped joints.
 
-    Raises loudly on duplicate question-text keys later (CRC offsets need
-    unique rows) — checked per run in :func:`run_pipeline`, not here, since
-    questions arrive there.
+    CRC adapters bind the stable question ID at query time, using the same
+    convention as calibration and replay. Batch uniqueness is checked in
+    :func:`run_pipeline`, not here, since questions arrive there.
     """
     if config.memoize_chunk and config.chunk_cache_path:
         # Optional cross-process store (V03-A1): seed the in-memory cache
@@ -1001,6 +1012,8 @@ def answer_question(question: dict[str, Any],
     """One query through the full chain: cache? -> loop -> generate ->
     abstain -> ANSWER / NO ANSWER. Returns a JSON-serializable outcome with
     every joint's trace kept."""
+    if ctx.crc_rules and (question.get("id") is None or not str(question["id"])):
+        raise ValueError("CRC requires a non-empty question ID.")
     qid = str(question["id"])
     qtext = str(question["question"])
     gold = str(question.get("answer", ""))
@@ -1038,6 +1051,10 @@ def answer_question(question: dict[str, Any],
         selection_cache=cfg.selection_cache if cfg.memoize_selection else None,
         memoize_selection=cfg.memoize_selection)
     thresholds = ctx.joint_modes["_resolved_thresholds"]
+    suff_decision = _crc_for_question(
+        ctx.sufficiency_decision, ctx.crc_rules.get(JOINT_SUFFICIENCY), qid)
+    abst_decision = _crc_for_question(
+        ctx.abstain_decision, ctx.crc_rules.get(JOINT_ABSTAIN), qid)
     generator_usage = _generation_usage(None)
 
     def measured_answer(question: str, evidence: list[dict[str, Any]]) -> Any:
@@ -1048,7 +1065,7 @@ def answer_question(question: dict[str, Any],
 
     record, loop_trace = run_sufficiency_with_trace(
         question_id=qid, question=qtext, gold=gold, qtype=qtype,
-        decision=ctx.sufficiency_decision, retrieve_fn=retrieve_fn,
+        decision=suff_decision, retrieve_fn=retrieve_fn,
         answer_fn=measured_answer, threshold=thresholds["suff_threshold"],
         max_rounds=cfg.max_rounds, per_round_k=ctx.per_round_k)
     if qtext not in ctx.evidence_log:
@@ -1060,7 +1077,7 @@ def answer_question(question: dict[str, Any],
     from jevrag.primitives.answer_abstain import check_answer as _check
     arec, atrace = _check(
         question_id=qid, question=qtext, gold=gold, evidence=evidence,
-        prediction=record["prediction"], decision=ctx.abstain_decision,
+        prediction=record["prediction"], decision=abst_decision,
         threshold=thresholds["abst_threshold"])
     action = abstain_action_for(float(arec["confidence"]),
                                 thresholds["abst_threshold"])
@@ -1112,10 +1129,17 @@ def run_pipeline(ctx: PipelineContext,
     texts = [str(q["question"]) for q in questions]
     dupes = sorted({t for t in texts if texts.count(t) > 1})
     if dupes:
+        # Retain the pre-existing restriction: evidence_log is text-keyed.
         raise ValueError(
-            "CRC row keys (question texts) must be unique per run; "
+            "Question texts must be unique per run; "
             f"duplicates: {dupes[:3]}"
         )
+    if ctx.crc_rules:
+        if any(q.get("id") is None or not str(q["id"]) for q in questions):
+            raise ValueError("CRC requires non-empty question IDs.")
+        ids = [str(q["id"]) for q in questions]
+        if len(ids) != len(set(ids)):
+            raise ValueError("CRC question IDs must be unique per run.")
     return [answer_question(q, ctx) for q in questions]
 
 

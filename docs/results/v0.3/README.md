@@ -62,6 +62,38 @@ guess generator rates or total billed cost. New records carry an accounting
 schema identifier and cannot silently append to old-schema experiments.
 Keep the old JSONL and table unchanged; use a new prefix for fresh runs.
 
+## CRC key parity correction
+
+The original live CRC adapter hashed question text; calibration and offline
+shift replay hashed question IDs. At a tied confidence boundary, the same
+raw score could therefore pass one rule and fail the other. For the original
+two-decimal confidence scores, the direct key-dependent difference is confined
+to rows at the raw confidence of the calibrated cutoff, not scores in other
+quantized bins (the decision-space threshold includes sub-bin jitter). This
+does not bound the downstream impact: a changed stopping decision can alter
+subsequent evidence and generated answers. This is distinct from the earlier
+rank/value tie inflation bug and the cost accounting issue.
+
+Current source binds the stable question ID locally to both CRC-wrapped
+joints for each query; no ID is added to model requests. Offline regressions
+exercise held-out synthetic tied scores through shared and per-question
+pipeline contexts and compare the outcomes and stopping rounds with the
+ID-keyed replay. These are implementation parity tests, not new empirical
+validation of CRC or accuracy.
+
+New suite result headers and CRC traces carry `question-id-v1`; the
+runner refuses to resume results with a missing/different key scheme even
+when their calibration hash is identical. Calibration hashes themselves are
+unchanged so old offline readouts remain interpretable.
+
+The committed tables remain historical artifacts. The raw per-question
+files listed above were not available for this fix, and no paid experiments
+were run. The historical live decision readout can still describe what was
+served, but it is not a replay of the corrected live policy; changing
+sufficiency stopping could also change evidence and generated answers.
+Do not retroactively reinterpret its CRC results as measurements of the
+new policy. Generate a fresh result prefix to measure the repaired pipeline.
+
 ## Regenerating
 
 With the original source files, the current reporter will regenerate the
