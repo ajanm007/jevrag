@@ -2,30 +2,30 @@
 
 **Make RAG decisions measurable, not just heuristic.**
 
-JevRAG is a Python decision layer for retrieval-augmented generation. It turns
-"should I retrieve again, trust this cache hit, or answer?" into explicit,
-confidence-scored actions that you can evaluate, calibrate and replay.
+A Python decision layer for retrieval-augmented generation. Turn retrieval,
+context selection, cache reuse and answer abstention into explicit,
+confidence-scored decisions you can evaluate, calibrate and replay.
 
 [![PyPI](https://img.shields.io/pypi/v/jevrag)](https://pypi.org/project/jevrag/)
 [![Tests](https://github.com/ajanm007/jevrag/actions/workflows/tests.yml/badge.svg)](https://github.com/ajanm007/jevrag/actions/workflows/tests.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-```
-state → Decision → confidence → action
-```
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/jevrag-decision-flow-mobile.svg">
+  <img src="docs/assets/jevrag-decision-flow.svg" alt="JevRAG's decision flow: retrieve evidence, assess sufficiency, generate and check grounding before answering or abstaining.">
+</picture>
 
-- **Control the pipeline:** five decision points, one backend interface;
-  Jev and a logprob-based alternative are implemented.
-- **Measure before deploying:** risk–coverage, AURC, calibration, conformal
-  risk control (CRC) and fixed-round baselines.
-- **Keep the evidence:** per-question records, retriever/gate traces and
-  separate generator/Jev token accounting on current source.
+<sub>Illustrative query-time path; indexing and cache are omitted. Retrieval repeats within its configured round budget; generation also proceeds at the limit. The full five-gate architecture below includes parallel cache trust and ingestion decisions.</sub>
+
+[Try without a key](#try-it-without-an-api-key) · [Architecture](#the-idea) ·
+[Results](#results-at-a-glance) · [Reproduction](#reproducing-this) ·
+[Five primitives](#whats-actually-built-and-proven-so-far)
 
 ### Try it without an API key
 
 ```bash
-pip install jevrag
+pip install jevrag==0.3.0
 ```
 
 ```python
@@ -48,20 +48,35 @@ This is a key-free example of the gate's decision rule, not a claim of
 (P(answered AND wrong)); the conditional error rate may be higher. See
 [the CRC section](#the-crc-calibration-layer).
 
-**What the experiments show:** a historical 700-question HotpotQA
-sufficiency study used 38.5% fewer retrieval rounds, with no statistically
-significant accuracy difference observed (not proof of equivalence).
-The later three-dataset suite found fewer retrieval rounds but uneven
-confidence calibration and weak threshold transfer under shift. Total
-dollar savings are not established. [Results and limitations](#results-at-a-glance)
-· [Source artifact provenance](docs/results/v0.3/README.md).
-
 For the latest source (including the CRC deployment/replay key fix and
 accounting corrections), clone the repository and use `pip install -e .`.
 The published v0.3.0 package and historical experiments predate these fixes.
+[Quickstart for live experiments](#quickstart).
 
-[Quickstart for live experiments](#quickstart) · [Architecture](#the-idea) ·
-[Reproduction](#reproducing-this) · [Five primitives](#whats-actually-built-and-proven-so-far)
+### What the experiments show
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/hotpotqa-retrieval-rounds-mobile.svg">
+  <img src="docs/assets/hotpotqa-retrieval-rounds.svg" alt="Historical 700-question HotpotQA study: 2,100 fixed baseline retrieval rounds versus 1,291 gated rounds (38.5% fewer); exact match 0.4057 versus 0.4129, p=0.36.">
+</picture>
+
+A historical 700-question HotpotQA sufficiency study used **38.5% fewer
+retrieval rounds**, with no statistically significant accuracy difference
+observed (not proof of equivalence). The later three-dataset suite found
+fewer retrieval rounds but uneven confidence calibration and weak threshold
+transfer under shift. Total dollar savings are not established.
+[Counts and study details](docs/primitives.md#evidence-sufficiency-n700-test-questions--the-headline-result)
+· [Results and limitations](#results-at-a-glance)
+· [Source artifact provenance](docs/results/v0.3/README.md).
+
+### What you get
+
+- **Control the pipeline:** five decision points, one backend interface;
+  Jev and a logprob-based alternative are implemented.
+- **Measure before deploying:** risk–coverage, AURC, calibration, conformal risk
+  control (CRC) and fixed-round baselines.
+- **Keep the evidence:** per-question records, retriever/gate traces and
+  separate generator/Jev token accounting on current source.
 
 <details>
 <summary>Implemented primitives and research status</summary>
