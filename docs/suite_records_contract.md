@@ -40,6 +40,15 @@ a header that is missing any of these keys, or whose `n`, `n_calibrate` and
  "paragraphs": [{"id": "p0", "title": "...", "text": "..."}]}
 ```
 
+- Question `id` is a nonblank string or an integer; every path uses the
+  same `canonical_qid` helper for CRC keys. Strings are retained verbatim,
+  integers are stringified, and duplicate canonical IDs (including `1` and
+  `"1"`) are rejected. Missing/null, whitespace-only, float, boolean and
+  other IDs are invalid; do not infer IDs from question text or coerce
+  numeric-looking strings to numbers. Result `question_id` follows the same
+  contract; appended rows for the same question/arm may still be read with
+  last-row-wins semantics. Valid archived string-key calibration hashes
+  and `question-id-v1` remain unchanged.
 - `split` is `calibrate` or `report`. The halves are disjoint and stratified by
   hop count where the dataset has one, else by question type.
 - `per_question` mode: `paragraphs` is that question's own pool, with ids

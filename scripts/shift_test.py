@@ -34,7 +34,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from jevrag.eval.crc import crc_readout  # noqa: E402
+from jevrag.eval.crc import canonical_qid, crc_readout  # noqa: E402
 from jevrag.pipeline import JOINT_ABSTAIN, JOINT_SUFFICIENCY  # noqa: E402
 from scripts.run_suite import (  # noqa: E402
     build_crc_specs,
@@ -64,7 +64,7 @@ def dedupe(rows: list[dict]) -> list[dict]:
     """Last row wins per (question_id, arm), mirroring run_suite metrics."""
     latest: dict = {}
     for r in rows:
-        latest[(str(r.get("question_id")), str(r.get("arm")))] = r
+        latest[(canonical_qid(r.get("question_id")), str(r.get("arm")))] = r
     return list(latest.values())
 
 
@@ -115,7 +115,7 @@ def signal_rows(rows: list[dict], joint: str):
             skipped += 1
             continue
         correct.append(1.0 if r.get("em") else 0.0)
-        keys.append(str(r.get("question_id")))
+        keys.append(canonical_qid(r.get("question_id")))
     return scores, correct, keys, skipped
 
 

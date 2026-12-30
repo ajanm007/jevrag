@@ -28,6 +28,8 @@ import random
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from jevrag.eval.crc import canonical_qid
+
 #: Default seed for the frozen sample. Written into every output header.
 DEFAULT_SEED = 20261001
 
@@ -852,10 +854,10 @@ def validate_suite_records(rows: Sequence[dict[str, Any]],
 
         if split == SPLIT_CALIBRATE:
             n_cal += 1
-            cal_ids.add(str(rid))
+            cal_ids.add(canonical_qid(rid))
         else:
             n_rep += 1
-            rep_ids.add(str(rid))
+            rep_ids.add(canonical_qid(rid))
 
     overlap = cal_ids & rep_ids
     if overlap:
@@ -872,7 +874,7 @@ def validate_suite_records(rows: Sequence[dict[str, Any]],
         raise ValueError(
             f"header n={header.get('n')} disagrees with {len(rows)} rows")
 
-    dup = len(rows) - len({str(r.get("id")) for r in rows})
+    dup = len(rows) - len(cal_ids | rep_ids)
     if dup:
         raise ValueError(f"{dup} duplicate question id(s) in the suite records")
 

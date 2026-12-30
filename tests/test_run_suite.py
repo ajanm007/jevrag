@@ -411,3 +411,44 @@ def test_suite_ids_unique_after_string_canonicalization(tmp_path):
     path.write_text("\n".join(map(json.dumps, entries)) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate id"):
         suite.load_suite_records(path)
+
+
+
+@pytest.mark.parametrize("bad", [None, "", " \t", 1.0, float("nan"), True])
+def test_suite_loader_rejects_invalid_ids_before_running(tmp_path, bad):
+    path = _fixture_records(tmp_path / "r.jsonl", "per_question")
+    entries = [json.loads(line) for line in path.read_text().splitlines()]
+    entries[1]["id"] = bad
+    path.write_text("\n".join(map(json.dumps, entries)) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="question ID"):
+        suite.load_suite_records(path)
+
+
+def test_suite_mixed_valid_ids_resume_and_table_agree(tmp_path, monkeypatch):
+    from scripts.suite_table import table_for_results
+    _stub_backends(monkeypatch)
+    rec = _fixture_records(tmp_path / "r.jsonl", "per_question")
+    entries = [json.loads(line) for line in rec.read_text().splitlines()]
+    valid = [1, "01", "1.0", "  q ", -2, "é"]
+    for r, qid in zip(entries[1:], valid):
+        r["id"] = qid
+    rec.write_text("\n".join(map(json.dumps, entries)) + "\n", encoding="utf-8")
+    out = str(tmp_path / "out")
+    argv = ("--records", str(rec), "--out-prefix", out, "--limit", "3",
+            "--with-crc", "--allow-degenerate")
+    assert _run_main(monkeypatch, *argv) == 0
+    path = tmp_path / "out.jsonl"
+    header, rows = suite.load_result_rows(path)
+    assert {r["question_id"] for r in rows} == set(map(str, valid))
+    before = path.read_bytes()
+    assert _run_main(monkeypatch, *argv) == 0
+    assert path.read_bytes() == before
+    # A historical row may store an integer directly; last row still wins
+    # against the canonical string, not a second sample in the table.
+    original = next(r for r in rows if r["question_id"] == "1"
+                    and r["arm"] == "gated")
+    repeated = dict(original, question_id=1)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(repeated) + "\n")
+    tables = {(t["arm"], t["split"]): t for t in table_for_results(str(path))}
+    assert tables["gated", "calibrate"]["metrics"]["n"] == 3

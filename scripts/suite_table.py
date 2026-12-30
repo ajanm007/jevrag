@@ -27,6 +27,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from jevrag.eval.crc import canonical_qid  # noqa: E402
 from jevrag.pipeline import JOINT_ABSTAIN  # noqa: E402
 from scripts.run_suite import (  # noqa: E402
     build_crc_specs,
@@ -169,7 +170,8 @@ def table_for_results(results_path: str) -> list[dict]:
     by_arm_split: dict = {}
     last: dict = {}
     for r in rows:
-        last[(r.get("arm"), r.get("split"), r.get("question_id"))] = r   # last row wins
+        last[(r.get("arm"), r.get("split"),
+              canonical_qid(r.get("question_id")))] = r  # last row wins
     for (arm, split, _), r in last.items():
         by_arm_split.setdefault((arm, split), []).append(r)
     all_rows = list(last.values())

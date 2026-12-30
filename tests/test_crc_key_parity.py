@@ -1,28 +1,32 @@
 """Deployment/replay parity at tied CRC boundaries, with no model calls."""
 from __future__ import annotations
 
+import hashlib
+import json
+
 import numpy as np
 import pytest
 
 from jevrag.decision import StubDecision
-from jevrag.eval.crc import crc_answered, crc_offsets
+from jevrag.eval.crc import canonical_qid, crc_answered, crc_calibrate, crc_offsets
 from jevrag.pipeline import (
     JOINT_ABSTAIN,
     JOINT_SUFFICIENCY,
+    CrcSpec,
     PipelineConfig,
     answer_question,
     build_pipeline_from_chunks,
     calibrate_rule,
     run_pipeline,
 )
-from scripts.run_suite import build_crc_specs
-from scripts.shift_test import signal_rows
+from scripts.run_suite import build_crc_specs, crc_spec_sha, load_result_rows
+from scripts.shift_test import dedupe, signal_rows
 
 
 def tied_calibration():
     # Synthetic only. Force a nontrivial cutoff inside a tied block to make
     # changes in key identity observable, rather than testing continuous scores.
-    keys = [f"cal-{i}" for i in range(12)]
+    keys = [42, "0042", "42.0", " cal ", "é", *[f"cal-{i}" for i in range(7)]]
     order = np.argsort(-crc_offsets(keys))
     correct = set(order[:4])
     return [
@@ -69,7 +73,8 @@ def test_tied_live_decisions_match_id_keyed_replay(shared):
     context = build_pipeline_from_chunks(cfg, "shared", chunks) if shared else None
     report = [
         {
-            "question_id": f"report-{i}",
+            "question_id": [13, "013", "13.0", " report ", "e\u0301"][i]
+            if i < 5 else f"report-{i}",
             "question": f"Report question {i}?",
             "em": False,
             "sufficiency": {"record": {"confidence": 0.7}},
@@ -98,10 +103,11 @@ def test_tied_live_decisions_match_id_keyed_replay(shared):
 
     for row, pass_it, stop_it in zip(report, expected, expected_stop):
         ctx = context if shared else build_pipeline_from_chunks(
-            cfg, row["question_id"], chunks)
+            cfg, canonical_qid(row["question_id"]), chunks)
         out = answer_question({"id": row["question_id"],
                                "question": row["question"],
                                "answer": "answer"}, ctx)
+        assert out["question_id"] == str(row["question_id"])
         assert (out["outcome"] == "answer") == bool(pass_it), row["question_id"]
         assert out["sufficiency"]["record"]["rounds_used"] == (
             1 if stop_it else 2), row["question_id"]
@@ -118,6 +124,12 @@ def test_tied_live_decisions_match_id_keyed_replay(shared):
     {"question": "missing id"},
     {"id": None, "question": "null id"},
     {"id": "", "question": "empty id"},
+    {"id": " 	", "question": "blank id"},
+    {"id": 1.0, "question": "float id"},
+    {"id": float("nan"), "question": "NaN id"},
+    {"id": float("inf"), "question": "infinite id"},
+    {"id": True, "question": "boolean id"},
+
 ])
 def test_crc_requires_stable_id_at_both_entry_points(question):
     cfg = PipelineConfig(
@@ -131,9 +143,9 @@ def test_crc_requires_stable_id_at_both_entry_points(question):
     )
     ctx = build_pipeline_from_chunks(cfg, "shared", [
         {"title": "evidence", "text": "question answer"}])
-    with pytest.raises(ValueError, match="non-empty question ID"):
+    with pytest.raises(ValueError, match="question ID"):
         answer_question(question, ctx)
-    with pytest.raises(ValueError, match="non-empty question ID"):
+    with pytest.raises(ValueError, match="question ID"):
         run_pipeline(ctx, [question])
 
 
@@ -152,3 +164,116 @@ def test_crc_batch_rejects_duplicate_canonical_ids():
     with pytest.raises(ValueError, match="unique per run"):
         run_pipeline(ctx, [{"id": 1, "question": "first"},
                            {"id": "1", "question": "second"}])
+
+
+
+@pytest.mark.parametrize("value", [
+    "001", "1.0", "  42 ", "é", "e\u0301", 0, -1, 42, np.int64(109),
+])
+def test_valid_id_keeps_original_hash_bytes(value):
+    assert canonical_qid(value) == str(value)
+    np.testing.assert_array_equal(crc_offsets([canonical_qid(value)]),
+                                  crc_offsets([str(value)]))
+
+
+@pytest.mark.parametrize("bad", [
+    None, "", " \t", 1.0, np.float32(1), float("nan"), float("inf"), True, [],
+])
+def test_invalid_id_fails_every_replay_path(bad, tmp_path):
+    row = {"question_id": bad, "arm": "gated", "em": True,
+           "sufficiency": {"record": {"confidence": 0.9}},
+           "abstain": {"record": {"confidence": 0.8}}}
+    with pytest.raises(ValueError, match="question ID"):
+        build_crc_specs([row], 0.3)
+    for joint in (JOINT_SUFFICIENCY, JOINT_ABSTAIN):
+        with pytest.raises(ValueError, match="question ID"):
+            signal_rows([row], joint)
+        with pytest.raises(ValueError, match="question ID"):
+            calibrate_rule(joint, CrcSpec(0.3, [0.8], [1.0], [bad]))
+    with pytest.raises(ValueError, match="question ID"):
+        dedupe([row])
+    # Python's json encoder supports the suite fields but not all numpy scalars.
+    if isinstance(bad, np.float32):
+        return
+    p = tmp_path / "results.jsonl"
+    p.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="question ID"):
+        load_result_rows(p)
+
+
+def test_crc_calibration_sha_retains_original_valid_id_serialization():
+    rows = tied_calibration()
+    specs = build_crc_specs(rows, 0.4)
+    rules = {joint: calibrate_rule(joint, spec) for joint, spec in specs.items()}
+    for joint, spec in specs.items():
+        old = crc_calibrate(spec.scores, spec.correct, spec.alpha,
+                            keys=[str(row["question_id"]) for row in rows])
+        assert old["threshold"] == rules[joint].threshold
+        assert old["k_hat"] == rules[joint].k_hat
+    # Exact former string-key hash serialization; no change to historical
+    # calibration identity for valid keys. Archived raw rows are unavailable.
+    archived = {
+        "alpha": 0.4,
+        "joints": {
+            joint: {
+                "keys": [str(row["question_id"]) for row in rows],
+                "scores": [float(x) for x in spec.scores],
+                "correct": [float(x) for x in spec.correct],
+                "threshold": None if rules[joint].abstain_all else rules[joint].threshold,
+                "abstain_all": rules[joint].abstain_all,
+            }
+            for joint, spec in sorted(specs.items())
+        },
+    }
+    expected = hashlib.sha256(json.dumps(archived, sort_keys=True)
+                              .encode("utf-8")).hexdigest()
+    assert crc_spec_sha(specs, rules, 0.4) == expected
+
+
+def test_calibration_duplicate_keys_and_replay_last_row():
+    left, right = tied_calibration()[:2]
+    left = dict(left, question_id=1, arm="gated")
+    right = dict(right, question_id="1", arm="gated")
+    with pytest.raises(ValueError, match="not unique"):
+        build_crc_specs([left, right], 0.4)
+    with pytest.raises(ValueError, match="unique"):
+        calibrate_rule(JOINT_ABSTAIN, CrcSpec(0.4, [0.8, 0.8], [1., 0.], [1, "1"]))
+    assert dedupe([left, right]) == [right]
+    assert dedupe([left, dict(right, question_id="01")]) == [
+        left, dict(right, question_id="01")]
+
+
+@pytest.mark.parametrize("joint,filename", [
+    (JOINT_ABSTAIN, "doc20_abstain.jsonl"),
+    (JOINT_SUFFICIENCY, "doc20_sufficiency.jsonl"),
+])
+def test_docbench_calibration_uses_recorded_id_not_question(joint, filename,
+                                                           tmp_path, monkeypatch):
+    from scripts import run_pipeline_doc
+    monkeypatch.setattr(run_pipeline_doc, "CALIB_DIR", tmp_path)
+    p = tmp_path / filename
+    rows = [
+        {"question_id": "doc0:4", "question": "same display text",
+         "confidence": 0.8, "judge_verdict": True},
+        {"question_id": "doc0:5", "question": "same display text",
+         "confidence": 0.8, "judge_verdict": False},
+    ]
+    p.write_text("\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
+    assert run_pipeline_doc.load_calibration(joint, 0.3).keys == [
+        "doc0:4", "doc0:5"]
+    del rows[0]["question_id"]
+    p.write_text("\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="question ID"):
+        run_pipeline_doc.load_calibration(joint, 0.3)
+
+
+
+def test_standalone_crc_cli_keeps_announced_fallback_for_non_unique_ids(capsys):
+    from jevrag.__main__ import _record_keys
+    assert _record_keys([{"question_id": 1}, {"question_id": "001"}]) == [
+        "1", "001"]
+    assert _record_keys([{"question_id": 1}, {"question_id": "1"}]) == [
+        "0", "1"]
+    assert "fall back to row indices" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="question ID"):
+        _record_keys([{"question_id": 1.0}])

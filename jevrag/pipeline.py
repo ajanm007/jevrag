@@ -68,7 +68,7 @@ from typing import Any, Callable
 
 from jevrag.benchmarks.docbench import build_bm25_index
 from jevrag.decision import Decision, DecisionResult, TypedQuestion, estimate_cost_usd
-from jevrag.eval.crc import TIE_BREAK_EPS, crc_calibrate, crc_offsets
+from jevrag.eval.crc import TIE_BREAK_EPS, canonical_qid, crc_calibrate, crc_offsets
 from jevrag.primitives.answer_abstain import (
     DEFAULT_ABSTAIN_THRESHOLD,
     action_for as abstain_action_for,
@@ -131,7 +131,10 @@ DEFAULT_MAX_CHUNK_CHARS = 4000
 
 @dataclass
 class CrcSpec:
-    """Error-budget calibration data for one joint: alpha + a labeled prior run."""
+    """Error-budget calibration data for one joint: alpha + a labeled prior run.
+
+    Keys are the canonical, stable question IDs shared with deployment.
+    """
 
     alpha: float
     scores: list[float]
@@ -219,7 +222,8 @@ def calibrate_rule(joint: str, spec: CrcSpec) -> CrcRule:
             f"CRC opt-in is supported at {list(CRC_JOINTS)}; "
             f"joint {joint!r} stays on its default threshold."
         )
-    cal = crc_calibrate(spec.scores, spec.correct, spec.alpha, keys=spec.keys)
+    keys = [canonical_qid(key) for key in spec.keys]
+    cal = crc_calibrate(spec.scores, spec.correct, spec.alpha, keys=keys)
     return CrcRule(
         joint=joint,
         alpha=float(spec.alpha),
@@ -1012,9 +1016,8 @@ def answer_question(question: dict[str, Any],
     """One query through the full chain: cache? -> loop -> generate ->
     abstain -> ANSWER / NO ANSWER. Returns a JSON-serializable outcome with
     every joint's trace kept."""
-    if ctx.crc_rules and (question.get("id") is None or not str(question["id"])):
-        raise ValueError("CRC requires a non-empty question ID.")
-    qid = str(question["id"])
+    qid = (canonical_qid(question.get("id")) if ctx.crc_rules
+           else str(question["id"]))
     qtext = str(question["question"])
     gold = str(question.get("answer", ""))
     qtype = str(question.get("type", "unknown"))
@@ -1135,9 +1138,7 @@ def run_pipeline(ctx: PipelineContext,
             f"duplicates: {dupes[:3]}"
         )
     if ctx.crc_rules:
-        if any(q.get("id") is None or not str(q["id"]) for q in questions):
-            raise ValueError("CRC requires non-empty question IDs.")
-        ids = [str(q["id"]) for q in questions]
+        ids = [canonical_qid(q.get("id")) for q in questions]
         if len(ids) != len(set(ids)):
             raise ValueError("CRC question IDs must be unique per run.")
     return [answer_question(q, ctx) for q in questions]
