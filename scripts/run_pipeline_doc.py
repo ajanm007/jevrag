@@ -38,6 +38,7 @@ from jevrag.benchmarks.docbench import (  # noqa: E402
 from jevrag.benchmarks.hotpotqa import f1_score  # noqa: E402
 from jevrag.benchmarks.llm_judge import JUDGE_MODEL, make_judge_fn  # noqa: E402
 from jevrag.decision import JevDecision  # noqa: E402
+from jevrag.eval.crc import canonical_qid  # noqa: E402
 from jevrag.pipeline import (  # noqa: E402
     JOINT_ABSTAIN,
     JOINT_SUFFICIENCY,
@@ -66,14 +67,14 @@ ALL_TYPES = (TEXT_ONLY, "multimodal-t", "meta-data")
 
 
 def load_calibration(joint: str, alpha: float) -> CrcSpec:
-    """Prior same-doc run -> CrcSpec (scores, judge labels, question-text keys)."""
+    """Prior same-doc run -> CrcSpec with recorded question-ID keys."""
     name = "abstain" if joint == JOINT_ABSTAIN else "sufficiency"
     rows = [json.loads(l) for l in
             open(CALIB_DIR / f"doc20_{name}.jsonl", encoding="utf-8")
             if l.strip()]
     scores = [float(r["confidence"]) for r in rows]
     correct = [1.0 if r.get("judge_verdict") else 0.0 for r in rows]
-    keys = [str(r["question"]) for r in rows]
+    keys = [canonical_qid(r.get("question_id")) for r in rows]
     if len(set(keys)) != len(keys):
         raise ValueError(f"calibration keys not unique for {joint}")
     print(f"  calib {joint}: n={len(rows)} base_rate={sum(correct)/len(correct):.3f} "

@@ -32,7 +32,7 @@ from .eval.calibration import (
     threshold_for_coverage,
 )
 from .eval.cost import format_cost_table, summarize_cost
-from .eval.crc import crc_calibrate, crc_readout
+from .eval.crc import canonical_qid, crc_calibrate, crc_readout
 
 REQUIRED_KEYS = {
     "question_id", "question", "gold", "prediction",
@@ -757,9 +757,11 @@ def _record_keys(records: list[dict]) -> list[str]:
     it). Otherwise the row index — which breaks ties reproducibly within one
     file but is not a property of the row, and CRC's tie-break needs to be one,
     or a fresh question could not follow the same rule. The fallback is
-    announced rather than assumed.
+    announced rather than assumed. A present but invalid ID is an error,
+    not a reason to silently switch to row-index keys.
     """
-    ids = [str(r["question_id"]) for r in records if "question_id" in r]
+    ids = [canonical_qid(r["question_id"]) for r in records
+           if "question_id" in r]
     if len(ids) == len(records) and len(set(ids)) == len(ids):
         return ids
     print("  note: CRC tie-break keys fall back to row indices (records lack a "

@@ -530,9 +530,24 @@ error requires a separate control method. `crc_calibrate` and
 
 **Current source API:** CRC-enabled `answer_question` and
 `run_pipeline` require a non-empty, stable question ID matching the
-calibration/replay key. Batches additionally reject duplicate IDs after
-string conversion. Do not use a display-text hash in one path and an
-ID in another. Non-CRC behavior is unchanged.
+calibration/replay key. The shared `canonical_qid` helper accepts nonblank
+strings (preserved exactly, not stripped or otherwise normalized) and
+integers (converted to strings); e.g. `1` and `"1"` are the same key,
+but `"001"` and `"1.0"` remain distinct strings. Null/missing, whitespace-only,
+float (including `1.0`, NaN and infinity), boolean and other IDs are rejected.
+Keep IDs as strings when importing data through pandas or another tool that
+might coerce them to floats: silently reformatting an ID changes its hash.
+Batches reject duplicates after canonicalization. Direct non-CRC pipeline
+behavior is unchanged. Suite input, calibration and report files use the same
+ID contract; the deployment key scheme and valid-ID calibration hashes are
+unchanged. The offline generic primitive CLI's explicitly announced row-index
+fallback for missing/non-unique IDs is not a pipeline deployment key.
+
+The DocBench pipeline's calibration loader now uses its producer's recorded
+`question_id` (e.g. `doc0:4`) rather than the question's display text.
+Text-only legacy calibration files without that field are refused, not
+silently converted; the original calibration rows are not available in
+this repository to revalidate historic DocBench thresholds.
 
 ### A second Decision backend
 

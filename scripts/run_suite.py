@@ -50,7 +50,7 @@ from jevrag.benchmarks.docbench import build_bm25_index  # noqa: E402
 from jevrag.benchmarks.hotpotqa import exact_match, f1_score  # noqa: E402
 from jevrag.decision import JevDecision  # noqa: E402
 from jevrag.eval.calibration import expected_calibration_error  # noqa: E402
-from jevrag.eval.crc import crc_readout  # noqa: E402
+from jevrag.eval.crc import canonical_qid, crc_readout  # noqa: E402
 from jevrag.pipeline import (  # noqa: E402
     CRC_KEY_SCHEME,
     JOINT_ABSTAIN,
@@ -144,9 +144,7 @@ def load_suite_records(path: str | Path) -> tuple[dict, list[dict]]:
             if key not in r:
                 raise ValueError(f"{path}: row missing {key!r}: "
                                  f"{str(r)[:100]}")
-        key = str(r["id"])
-        if r["id"] is None or not key:
-            raise ValueError(f"{path}: empty question id")
+        key = canonical_qid(r["id"])
         if key in seen_ids:
             raise ValueError(f"{path}: duplicate id {r['id']!r}")
         if r["split"] not in ("calibrate", "report"):
@@ -196,6 +194,7 @@ def load_result_rows(path: str | Path) -> tuple[dict | None, list[dict]]:
             if "__header__" in obj and header is None:
                 header = obj["__header__"]
             else:
+                canonical_qid(obj.get("question_id"))
                 rows.append(obj)
     return header, rows
 
@@ -215,7 +214,7 @@ def crc_spec_sha(specs: dict, rules: dict, alpha: float) -> str:
         "alpha": alpha,
         "joints": {
             joint: {
-                "keys": list(spec.keys),
+                "keys": [canonical_qid(key) for key in spec.keys],
                 "scores": [float(x) for x in spec.scores],
                 "correct": [float(x) for x in spec.correct],
                 "threshold": (None if rules[joint].abstain_all
@@ -363,7 +362,7 @@ def build_crc_specs(gated_cal_rows: list[dict], alpha: float) -> dict:
             em = bool(r.get("em", False))
             scores.append(conf)
             correct.append(1.0 if em else 0.0)
-            keys.append(str(r["question_id"]))
+            keys.append(canonical_qid(r.get("question_id")))
         if len(set(keys)) != len(keys):
             raise ValueError(f"CRC keys not unique for {joint}")
         specs[joint] = CrcSpec(alpha=alpha, scores=scores, correct=correct,
@@ -533,7 +532,8 @@ def split_metrics(rows: list[dict], abst_threshold: float | None) -> dict:
             ro = crc_readout(
                 [float(r["abstain"]["record"]["confidence"]) for r in ok],
                 [1.0 if e else 0.0 for e in em],
-                [str(r["question_id"]) for r in ok], float(abst_threshold))
+                [canonical_qid(r.get("question_id")) for r in ok],
+                float(abst_threshold))
             m["coverage"] = ro.get("coverage")
             m["selective_risk"] = ro.get("risk")  # P(wrong | answered)
             m["marginal_risk"] = ro.get("marginal_risk")  # P(ans. & wrong)
@@ -679,7 +679,7 @@ def main() -> int:
     })
     out_path, trace_path = paths["rows"], paths["trace"]
     old_header, done_rows = load_result_rows(out_path)
-    done = {(str(r.get("question_id")), str(r.get("arm")))
+    done = {(canonical_qid(r.get("question_id")), str(r.get("arm")))
             for r in done_rows}
     if old_header is not None:
         print(f"resume: {len(done_rows)} finished (question, arm) pairs "
@@ -690,7 +690,7 @@ def main() -> int:
         print("checkpoint runs gated+fixed only (gated_crc skipped: "
               "calibrate first, full run only)", flush=True)
     missing = [(r, a) for (r, a) in plan
-               if (str(r["id"]), a) not in done]
+               if (canonical_qid(r["id"]), a) not in done]
     if not missing:
         print("nothing missing — computing metrics from disk", flush=True)
     else:
@@ -761,7 +761,8 @@ def main() -> int:
         ctx_cache: dict = {}
 
         def get_ctx(arm: str, row: dict):
-            key = (arm, row["id"]) if mode == "per_question" else (arm, "*")
+            key = ((arm, canonical_qid(row["id"])) if mode == "per_question"
+                   else (arm, "*"))
             if key not in ctx_cache:
                 chunks = pool_chunks_for_row(
                     row, pool, mode) if mode == "per_question" else \
@@ -792,7 +793,7 @@ def main() -> int:
         def run_some(pairs) -> None:
             for r, a in pairs:
                 ctx = get_ctx(a, r)
-                q = {"id": str(r["id"]), "question": str(r["question"]),
+                q = {"id": canonical_qid(r["id"]), "question": str(r["question"]),
                      "answer": str(r.get("answer", "")),
                      "type": str(r.get("type", "unknown"))}
                 t1 = time.perf_counter()
@@ -864,13 +865,13 @@ def main() -> int:
         # stale row looks done until its sha is compared). Re-run only with
         # the flag (appended; metrics take the last row per question).
         rep_missing = [(r, a) for (r, a) in rep_planned
-                       if (str(r["id"]), a) not in done]
-        disk_crc = {(str(r.get("question_id"))): r for r in done_rows
+                       if (canonical_qid(r["id"]), a) not in done]
+        disk_crc = {(canonical_qid(r.get("question_id"))): r for r in done_rows
                     if str(r.get("arm")) == "gated_crc"}
         for r, a in plan_pairs(rows, args.limit, with_crc=True):
             if a != "gated_crc" or r["split"] != "report":
                 continue
-            old = disk_crc.get(str(r["id"]))
+            old = disk_crc.get(canonical_qid(r["id"]))
             if old is not None and current_sha["sha"] is not None \
                     and str(old.get("crc_spec_sha")) != current_sha["sha"] \
                     and (r, a) not in rep_missing:
@@ -894,7 +895,7 @@ def main() -> int:
     _, all_rows = load_result_rows(out_path)
     latest: dict = {}
     for r in all_rows:
-        latest[(str(r.get("question_id")), str(r.get("arm")))] = r
+        latest[(canonical_qid(r.get("question_id")), str(r.get("arm")))] = r
     all_rows = list(latest.values())
     abst_thresholds = resolve_abst_thresholds(all_rows, args.alpha)
     by_arm_split: dict = {}
@@ -923,11 +924,11 @@ def main() -> int:
         # Checkpoint projection for the full n (both splits, all arms,
         # gated_crc re-run of the report remainder included by construction).
         full_plan = plan_pairs(rows, None, with_crc=True)
-        have = {(str(r.get("question_id")), str(r.get("arm")))
+        have = {(canonical_qid(r.get("question_id")), str(r.get("arm")))
                 for r in all_rows}
         left = {}
         for r, a in full_plan:
-            if (str(r["id"]), a) not in have:
+            if (canonical_qid(r["id"]), a) not in have:
                 left[a] = left.get(a, 0) + 1
         proj = project_cost(all_rows, left)
         done_toks = _sum_known(attributed_usage(r)["jev"] for r in all_rows

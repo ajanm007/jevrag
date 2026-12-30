@@ -63,6 +63,7 @@ Conventions match ``calibration.py`` and ``selective.py``:
 from __future__ import annotations
 
 import hashlib
+from numbers import Integral
 
 import numpy as np
 
@@ -89,6 +90,26 @@ TIE_BREAK_EPS = 1e-6
 #: 2.3e-16, at or above one float ULP across [0, 1), so distinct offsets give
 #: distinct jittered scores instead of collapsing into the low bits.
 _TWO_POW_32 = float(1 << 32)
+
+
+def canonical_qid(value: object) -> str:
+    """Stable question-ID key for pipeline calibration, deployment and replay.
+
+    Strings are preserved verbatim (including leading/trailing whitespace
+    when nonblank); integers retain their historic string representation.
+    Reject null, blank, floating-point and other ambiguous IDs rather than
+    silently creating a different hash. Generic CRC keys remain independent
+    of this question-ID contract.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError("CRC requires a non-empty question ID.")
+    if isinstance(value, bool) or not isinstance(value, (str, Integral)):
+        raise ValueError(
+            "CRC question ID must be a string or integer (not a float, "
+            f"boolean or other type); got {value!r}."
+        )
+    return str(value)
+
 
 def crc_offsets(keys, salt: str = "") -> np.ndarray:
     """Deterministic per-row tie-break offsets in [0, 1), from sha256(key).

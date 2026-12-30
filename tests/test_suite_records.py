@@ -428,3 +428,14 @@ def test_failed_validation_writes_nothing(tmp_path):
     with pytest.raises(ValueError):
         CP.write_suite_records(p, rows, good_header())
     assert not p.exists()
+
+
+
+@pytest.mark.parametrize("bad", [None, "", " \t", 1.0, True])
+def test_writer_rejects_invalid_question_ids(tmp_path, bad):
+    rows = [good_row(i) for i in range(4)]
+    rows[0]["id"] = bad
+    path = tmp_path / "invalid.jsonl"
+    with pytest.raises(ValueError, match="question ID"):
+        CP.write_suite_records(path, rows, good_header())
+    assert not path.exists()
