@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="398" viewBox="0 0 1240 398" role="img" aria-labelledby="title desc">
+  <title id="title">Historical HotpotQA sufficiency study: 38.5% fewer retrieval rounds</title>
+  <desc id="desc">On the historical 700-question HotpotQA test, fixed three-round retrieval made 2,100 rounds and sufficiency-gated retrieval made 1,291 rounds, a 38.5% reduction. Exact-match scores were 0.4057 and 0.4129 respectively, McNemar p=0.36. No statistically significant accuracy difference was detected, which is not evidence of equivalence. Not a dollar-savings result. Raw rows are not available in this repository.</desc>
+  <rect x="1" y="1" width="1238" height="396" rx="21" fill="#101922" stroke="#344755" stroke-width="2"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="52" y="51" fill="#b3c0cd" font-size="21">Historical evidence · HotpotQA · 700 test questions</text>
+    <text x="52" y="93" fill="#f4f7fb" font-weight="700" font-size="34" letter-spacing="-.4">Total retrieval rounds</text>
+    <text x="52" y="148" fill="#b3c0cd" font-size="21">Fixed 3-round baseline</text>
+    <rect x="52" y="165" width="630" height="35" rx="5" fill="#63788e"/>
+    <text x="700" y="193" fill="#f4f7fb" font-weight="700" font-size="26">2,100</text>
+    <text x="52" y="242" fill="#b3c0cd" font-size="21">Sufficiency-gated</text>
+    <rect x="52" y="259" width="387.3" height="35" rx="5" fill="#61d9dc"/>
+    <text x="457" y="287" fill="#f4f7fb" font-weight="700" font-size="26">1,291</text>
+    <path d="M803 132V295" stroke="#344755" stroke-width="1.5"/>
+    <text x="997" y="215" fill="#61d9dc" text-anchor="middle" font-size="71" font-weight="700" letter-spacing="-2">−38.5%</text>
+    <text x="997" y="255" fill="#e2eaf1" text-anchor="middle" font-size="24">retrieval rounds</text>
+    <text x="997" y="287" fill="#b3c0cd" text-anchor="middle" font-size="21">not measured dollar savings</text>
+    <path d="M52 320H1188" stroke="#344755" stroke-width="1.5"/>
+    <text x="52" y="350" fill="#e2eaf1" font-size="22">EM 0.4057 → 0.4129 · McNemar p = 0.36</text>
+    <text x="52" y="377" fill="#b3c0cd" font-size="19">No significant accuracy difference detected; not proof of equivalence. Historical raw rows not committed.</text>
+  </g>
+</svg>

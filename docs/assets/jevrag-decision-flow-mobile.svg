@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="716" viewBox="0 0 600 716" role="img" aria-labelledby="title desc">
+  <title id="title">JevRAG: make RAG decisions measurable</title>
+  <desc id="desc">Illustrative query path: retrieve, check sufficiency, loop for more evidence or generate; check grounding; answer or abstain.</desc>
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10Z" fill="#8296aa"/></marker>
+    <marker id="b" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10Z" fill="#61d9dc"/></marker>
+    <marker id="c" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10Z" fill="#f4ba73"/></marker>
+  </defs>
+  <rect x="1" y="1" width="598" height="714" rx="24" fill="#101922" stroke="#344755" stroke-width="2"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <g transform="translate(31 28)" fill="none" stroke="#61d9dc" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.4">
+      <path d="M18 12v15 M18 27h24 M18 27v18 M42 27v18"/>
+      <circle cx="18" cy="8" r="5" fill="#101922"/><circle cx="18" cy="48" r="5" fill="#101922"/><circle cx="42" cy="48" r="5" fill="#101922"/>
+      <circle cx="18" cy="27" r="4" fill="#61d9dc" stroke="none"/>
+    </g>
+    <text x="100" y="69" fill="#f4f7fb" font-size="42" font-weight="700">JevRAG</text>
+    <text x="31" y="132" fill="#f4f7fb" font-size="32" font-weight="700">Retrieve again, or stop?</text>
+    <text x="31" y="170" fill="#f4f7fb" font-size="32" font-weight="700">Answer, or abstain?</text>
+    <text x="31" y="207" fill="#b3c0cd" font-size="22">Confidence-scored gates.</text>
+    <path d="M31 230H569" stroke="#344755" stroke-width="1.5"/>
+    <!-- routes -->
+    <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M300 311V334" stroke="#8296aa" marker-end="url(#a)"/>
+      <path d="M300 405V428" stroke="#61d9dc" marker-end="url(#b)"/>
+      <path d="M300 481V502" stroke="#8296aa" marker-end="url(#a)"/>
+      <path d="M300 577V588H163V611" stroke="#61d9dc" marker-end="url(#b)"/>
+      <path d="M300 577V588H437V611" stroke="#f4ba73" marker-end="url(#c)"/>
+      <path d="M149 369H86V285H149" stroke="#f4ba73" marker-end="url(#c)"/>
+    </g>
+    <rect x="149" y="254" width="302" height="57" rx="10" fill="#1b2936" stroke="#3c4f5d" stroke-width="1.6"/>
+    <text x="300" y="289" fill="#f4f7fb" text-anchor="middle" font-size="26" font-weight="700">Retrieve evidence</text>
+    <rect x="149" y="334" width="302" height="71" rx="10" fill="#112b31" stroke="#61d9dc" stroke-width="2"/>
+    <text x="300" y="361" fill="#61d9dc" text-anchor="middle" font-size="18" font-weight="700">SUFFICIENCY</text>
+    <text x="300" y="390" fill="#f4f7fb" text-anchor="middle" font-size="28" font-weight="700">Enough?</text>
+    <rect x="149" y="428" width="302" height="53" rx="10" fill="#1b2936" stroke="#3c4f5d" stroke-width="1.6"/>
+    <text x="300" y="462" fill="#f4f7fb" text-anchor="middle" font-size="26" font-weight="700">Generate answer</text>
+    <rect x="149" y="502" width="302" height="75" rx="10" fill="#112b31" stroke="#61d9dc" stroke-width="2"/>
+    <text x="300" y="532" fill="#61d9dc" text-anchor="middle" font-size="18" font-weight="700">ANSWER GATE</text>
+    <text x="300" y="561" fill="#f4f7fb" text-anchor="middle" font-size="28" font-weight="700">Grounded?</text>
+    <rect x="45" y="611" width="236" height="58" rx="10" fill="#1c3d40" stroke="#61d9dc" stroke-width="1.6"/>
+    <text x="163" y="648" fill="#f4f7fb" text-anchor="middle" font-size="28" font-weight="700">Answer</text>
+    <rect x="319" y="611" width="236" height="58" rx="10" fill="#392e26" stroke="#f4ba73" stroke-width="1.6"/>
+    <text x="437" y="648" fill="#f4f7fb" text-anchor="middle" font-size="28" font-weight="700">Abstain</text>
+    <text x="55" y="334" fill="#f4ba73" font-size="21" text-anchor="middle" font-weight="700">No</text>
+    <text x="325" y="422" fill="#61d9dc" font-size="18" font-weight="700">Yes</text>
+    <text x="136" y="603" fill="#61d9dc" font-size="18" font-weight="700">Yes</text>
+    <text x="449" y="603" fill="#f4ba73" font-size="18" font-weight="700">No</text>
+    <text x="300" y="697" text-anchor="middle" font-size="21" fill="#b3c0cd">Five gates · one Decision interface</text>
+  </g>
+</svg>

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="500" viewBox="0 0 1240 500" role="img" aria-labelledby="title desc">
+  <title id="title">JevRAG: make RAG decisions measurable</title>
+  <desc id="desc">Illustrative query-time path. Retrieve evidence, check sufficiency, retrieve again if insufficient or generate an answer if sufficient. A grounding decision then serves an answer or abstains. Five gates share a Decision interface; indexing and cache are omitted from this view.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#8296aa"/></marker>
+    <marker id="arrowBlue" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#61d9dc"/></marker>
+    <marker id="arrowAmber" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#f4ba73"/></marker>
+  </defs>
+  <rect x="1" y="1" width="1238" height="498" rx="24" fill="#101922" stroke="#344755" stroke-width="2"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <!-- Original wordmark icon: a branching decision tree -->
+    <g transform="translate(54 44)" fill="none" stroke="#61d9dc" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.4">
+      <path d="M18 12v15 M18 27h24 M18 27v18 M42 27v18"/>
+      <circle cx="18" cy="8" r="5" fill="#101922"/>
+      <circle cx="18" cy="48" r="5" fill="#101922"/>
+      <circle cx="42" cy="48" r="5" fill="#101922"/>
+      <circle cx="18" cy="27" r="4" fill="#61d9dc" stroke="none"/>
+    </g>
+    <text x="119" y="91" fill="#f4f7fb" font-size="43" font-weight="700" letter-spacing="-1">JevRAG</text>
+    <text x="1186" y="77" fill="#a7b7c7" font-size="20" text-anchor="end">Python decision layer</text>
+    <text x="54" y="151" fill="#f4f7fb" font-size="41" font-weight="700" letter-spacing="-0.6">Retrieve again, or stop? Answer, or abstain?</text>
+    <text x="54" y="187" fill="#b3c0cd" font-size="23">Confidence-scored gates make the decision explicit.</text>
+    <path d="M54 215H1186" stroke="#324451" stroke-width="1.5"/>
+    <!-- Paths are behind cards -->
+    <g fill="none" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M234 305H282" stroke="#8296aa" marker-end="url(#arrow)"/>
+      <path d="M498 305H552" stroke="#61d9dc" marker-end="url(#arrowBlue)"/>
+      <path d="M735 305H782" stroke="#8296aa" marker-end="url(#arrow)"/>
+      <path d="M975 305H1000V268H1023" stroke="#61d9dc" marker-end="url(#arrowBlue)"/>
+      <path d="M975 305H1000V354H1023" stroke="#f4ba73" marker-end="url(#arrowAmber)"/>
+      <path d="M390 351V399H145V351" stroke="#f4ba73" marker-end="url(#arrowAmber)"/>
+    </g>
+    <!-- nodes -->
+    <rect x="54" y="259" width="180" height="92" rx="12" fill="#1b2936" stroke="#3c4f5d" stroke-width="1.6"/>
+    <text x="144" y="300" text-anchor="middle" fill="#f4f7fb" font-size="24" font-weight="700">Retrieve</text>
+    <text x="144" y="326" text-anchor="middle" fill="#b3c0cd" font-size="21">evidence</text>
+    <rect x="282" y="259" width="216" height="92" rx="12" fill="#112b31" stroke="#61d9dc" stroke-width="2"/>
+    <text x="390" y="293" text-anchor="middle" fill="#61d9dc" font-size="18" font-weight="700" letter-spacing=".6">SUFFICIENCY</text>
+    <text x="390" y="326" text-anchor="middle" fill="#f4f7fb" font-size="27" font-weight="700">Enough?</text>
+    <rect x="552" y="259" width="183" height="92" rx="12" fill="#1b2936" stroke="#3c4f5d" stroke-width="1.6"/>
+    <text x="644" y="300" text-anchor="middle" fill="#f4f7fb" font-size="24" font-weight="700">Generate</text>
+    <text x="644" y="326" text-anchor="middle" fill="#b3c0cd" font-size="21">answer</text>
+    <rect x="782" y="259" width="193" height="92" rx="12" fill="#112b31" stroke="#61d9dc" stroke-width="2"/>
+    <text x="878.5" y="293" text-anchor="middle" fill="#61d9dc" font-size="18" font-weight="700" letter-spacing=".6">ANSWER GATE</text>
+    <text x="878.5" y="326" text-anchor="middle" fill="#f4f7fb" font-size="26" font-weight="700">Grounded?</text>
+    <rect x="1023" y="235" width="163" height="66" rx="12" fill="#1c3d40" stroke="#61d9dc" stroke-width="1.6"/>
+    <text x="1104.5" y="276" text-anchor="middle" fill="#f4f7fb" font-size="25" font-weight="700">Answer</text>
+    <rect x="1023" y="321" width="163" height="66" rx="12" fill="#392e26" stroke="#f4ba73" stroke-width="1.6"/>
+    <text x="1104.5" y="362" text-anchor="middle" fill="#f4f7fb" font-size="25" font-weight="700">Abstain</text>
+    <!-- path labels -->
+    <text x="525" y="292" text-anchor="middle" fill="#61d9dc" font-size="17" font-weight="700">Yes</text>
+    <text x="1000" y="248" text-anchor="middle" fill="#61d9dc" font-size="17" font-weight="700">Yes</text>
+    <text x="1000" y="378" text-anchor="middle" fill="#f4ba73" font-size="17" font-weight="700">No</text>
+    <rect x="175" y="383" width="208" height="32" rx="5" fill="#101922"/>
+    <text x="279" y="405" text-anchor="middle" fill="#f4ba73" font-size="21" font-weight="700">No · Retrieve again</text>
+    <path d="M54 440H1186" stroke="#324451" stroke-width="1.5"/>
+    <circle cx="65" cy="468" r="5.5" fill="#61d9dc"/>
+    <text x="83" y="475" fill="#e2eaf1" font-size="19">Five gates · one Decision interface</text>
+    <text x="1186" y="475" fill="#a7b7c7" text-anchor="end" font-size="18">Illustrative query path · indexing and cache omitted</text>
+  </g>
+</svg>
