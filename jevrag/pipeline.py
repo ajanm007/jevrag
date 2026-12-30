@@ -1012,13 +1012,13 @@ def answer_question(question: dict[str, Any],
     """One query through the full chain: cache? -> loop -> generate ->
     abstain -> ANSWER / NO ANSWER. Returns a JSON-serializable outcome with
     every joint's trace kept."""
+    if ctx.crc_rules and (question.get("id") is None or not str(question["id"])):
+        raise ValueError("CRC requires a non-empty question ID.")
     qid = str(question["id"])
     qtext = str(question["question"])
     gold = str(question.get("answer", ""))
     qtype = str(question.get("type", "unknown"))
     cfg = ctx.config
-    if ctx.crc_rules and (question["id"] is None or not qid):
-        raise ValueError("CRC requires a non-empty question ID.")
     wall_start = time.perf_counter()
 
     served, cache_trace = check_cache_branch(
@@ -1135,9 +1135,9 @@ def run_pipeline(ctx: PipelineContext,
             f"duplicates: {dupes[:3]}"
         )
     if ctx.crc_rules:
-        ids = [str(q["id"]) for q in questions]
-        if any(q["id"] is None or not key for q, key in zip(questions, ids)):
+        if any(q.get("id") is None or not str(q["id"]) for q in questions):
             raise ValueError("CRC requires non-empty question IDs.")
+        ids = [str(q["id"]) for q in questions]
         if len(ids) != len(set(ids)):
             raise ValueError("CRC question IDs must be unique per run.")
     return [answer_question(q, ctx) for q in questions]

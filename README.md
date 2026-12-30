@@ -496,40 +496,43 @@ own `--help` for CRC-alpha flags, `--repeats`, and document overrides).
 ### The CRC calibration layer
 
 Every result above uses a single threshold per decision, picked by
-coverage target or by hand. `jevrag/eval/crc.py` adds a real
-alternative: conformal risk control (Angelopoulos et al. 2022) —
-state an acceptable error rate (`alpha`), get back the threshold whose
-*expected* risk is bounded by it, instead of guessing a cutoff and
-hoping.
+coverage target or by hand. `jevrag/eval/crc.py` adds [conformal risk
+control (Angelopoulos et al., ICLR 2024)](https://arxiv.org/abs/2208.02814):
+choose a target expected marginal loss (`alpha`) and calibrate the
+decision threshold on labeled records. The bound requires the method's
+assumptions, including exchangeable calibration/test examples and a
+bounded monotone loss. It is not a per-split guarantee or a guarantee
+under distribution shift.
 
-**Vendored, then a real bug found on real data, then fixed — and fixing
-it surfaced something more important than the bug itself.** The pure
-CRC math ported cleanly from prior art (same pattern as `selective.py`).
-Run on real sufficiency records, the guarantee held at alpha=0.30 but
-failed at alpha=0.10/0.20 — root-caused to Jev's confidence being
-2-decimal quantized, which breaks the naive threshold-comparison
-read-out under ties (the rank-selected cutoff was right; the
-`score >= threshold` rule over-answered whenever many rows tied at that
-value). Fixed with a deterministic per-row tie-break.
+**A tie-handling bug found on real records.** An earlier sufficiency
+experiment reported a mismatch between the intended cutoff and the
+observed error at alpha=0.10 and 0.20 (not at 0.30). Jev confidence
+was quantized to two decimals: the rank-selected cutoff was correct,
+but a plain `score >= threshold` over-answered rows tied at the
+cutoff. A deterministic per-row tie-break repaired this rank/value
+mismatch. The later deployment/replay key mismatch is a separate issue
+(see [v0.3 provenance](docs/results/v0.3/README.md#crc-key-parity-correction)).
 
-**Re-verifying the fix surfaced a real methodological correction, not
-just a passing test:** CRC's actual guarantee bounds *marginal* risk
-(`P(answered AND wrong)`), not the *conditional* risk
-(`P(wrong | answered)`) every report — including the original prior
-art's own — had been comparing against alpha. They're different
-numbers. On real held-out data at alpha=0.10: conditional risk read
-0.14 (over budget), marginal risk read 0.017 (comfortably under). Both
-numbers are correct; conflating them makes a working guarantee look
-broken. Across 191 independent tie-break realizations, the marginal
-guarantee held **100% of the time at every alpha tested**; the
-conditional number (the one people actually want — "if I answer, how
-often am I wrong") did not, and getting *that* bounded reliably needs a
-different method. `crc_calibrate`/`crc_readout` now return both numbers
-explicitly, never blended into one "risk."
+**Marginal risk is not selective risk.** The CRC loss here is
+`1{answered AND wrong}`, not error conditional on answering. On the
+historical held-out sufficiency split at alpha=0.10, the reported
+conditional error was 0.14 and marginal error was 0.017. The archived
+README ([original documentation commit](https://github.com/ajanm007/jevrag/commit/e14ec63eccc285e4aba0477a5e76509dcad7d98c))
+also reported observed marginal error at or below the target in 191
+tie-break variants over the same calibration/report split. This was a
+sensitivity check, not 191 independent test sets. The historical text
+mentions alpha values 0.10, 0.20 and 0.30; it does not document the exact
+sweep, held-out sample size, seeds, generator script, or raw rows for
+that check. These archived numbers have not been independently
+reproduced and do not establish a guarantee on fresh data. Conditional
+error requires a separate control method. `crc_calibrate` and
+`crc_readout` expose the two risk readings separately.
 
-A note on this was also left in the upstream research repo this method
-was vendored from, since the same conflation applies to its own
-published results, not just JevRAG's reuse of it.
+**Current source API:** CRC-enabled `answer_question` and
+`run_pipeline` require a non-empty, stable question ID matching the
+calibration/replay key. Batches additionally reject duplicate IDs after
+string conversion. Do not use a display-text hash in one path and an
+ID in another. Non-CRC behavior is unchanged.
 
 ### A second Decision backend
 

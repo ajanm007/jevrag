@@ -66,8 +66,13 @@ Keep the old JSONL and table unchanged; use a new prefix for fresh runs.
 
 The original live CRC adapter hashed question text; calibration and offline
 shift replay hashed question IDs. At a tied confidence boundary, the same
-raw score could therefore pass one rule and fail the other. This is distinct
-from the earlier rank/value tie inflation bug and the cost accounting issue.
+raw score could therefore pass one rule and fail the other. For the original
+two-decimal confidence scores, the direct key-dependent difference is confined
+to rows at the raw confidence of the calibrated cutoff, not scores in other
+quantized bins (the decision-space threshold includes sub-bin jitter). This
+does not bound the downstream impact: a changed stopping decision can alter
+subsequent evidence and generated answers. This is distinct from the earlier
+rank/value tie inflation bug and the cost accounting issue.
 
 Current source binds the stable question ID locally to both CRC-wrapped
 joints for each query; no ID is added to model requests. Offline regressions
