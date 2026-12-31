@@ -14,6 +14,11 @@
     "per_round_k": 2,
     "candidate_pool_cap": 12
   },
+  "supporting_title_overlap": {
+    "calibrate_unique": 74,
+    "report_unique": 122,
+    "shared": 0
+  },
   "calibrate_ids": [
     "0a12f704085e11ebbd5cac1f6bf848b6",
     "10b1efd80bdc11eba7f7acde48001122",

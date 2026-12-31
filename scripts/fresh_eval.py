@@ -20,10 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from jevrag.benchmarks import closed_pool, musique, twowiki
 from jevrag.decision import StubDecision
-from jevrag.eval.crc import canonical_qid
+from jevrag.eval.crc import canonical_qid, crc_answered
 from jevrag.pipeline import (PipelineConfig, build_pipeline_from_chunks,
                               answer_question, answer_question_fixed,
-                              CrcSpec, JOINT_ABSTAIN)
+                              CrcSpec, JOINT_ABSTAIN, calibrate_rule)
 from scripts.run_suite import load_suite_records, score_alias_aware, sha256_file
 
 SEED = 20261231
@@ -41,6 +41,11 @@ SOURCE_HASHES = {
 }
 N_CAL, N_REPORT = 30, 50
 ALPHA = 0.3
+SUFFICIENCY_THRESHOLD = 0.7  # existing pipeline default at e713ea5; explicitly frozen
+MAX_ROUNDS = 3
+PASSAGE_CHAR_CAP = 1000
+# No aggregate truncation: 3k <= 9 passages, all fit (including separators).
+MAX_CONTEXT_CHARS = MAX_ROUNDS * 3 * PASSAGE_CHAR_CAP + 2 * (MAX_ROUNDS * 3 - 1)
 # Same selection / generator / retrieval policy in both arms; gated alone
 # has early stopping and post-generation abstention. No shared memo cache.
 GRID = {"twowiki": {"per_round_k": 2, "candidate_pool_cap": 12},
@@ -97,6 +102,7 @@ def prepare(dataset, raw, output):
     _, rows = load_suite_records(output)
     return {"dataset": dataset, "source": src, "eligible": len(eligible),
             "records_sha256": sha256_file(output), "grid": GRID[dataset],
+            "supporting_title_overlap": supporting_title_overlap(rows),
             "calibrate_ids": sorted(canonical_qid(r["id"]) for r in rows if r["split"] == "calibrate"),
             "report_ids": sorted(canonical_qid(r["id"]) for r in rows if r["split"] == "report")}
 
@@ -115,22 +121,68 @@ def verified_rows(records_path, manifest):
         ids = sorted(canonical_qid(r["id"]) for r in rows if r["split"] == split)
         if len(ids) != n or ids != manifest[f"{split}_ids"]:
             raise ValueError("split manifest mismatch")
+    if manifest["supporting_title_overlap"] != supporting_title_overlap(rows):
+        raise ValueError("supporting-title overlap diagnostic mismatch")
     return rows
 
 
-def generator_prompt(question, evidence):
-    # Same frozen caps for both arms. Gates see full retrieved passages;
-    # generator sees the identical serialization/truncation policy.
-    parts = []
-    remaining = 6000
+def serialize_evidence(question, evidence, supporting_ids=()):
+    """Return the identical prompt plus local-only passage visibility audit.
+
+    No aggregate truncation of a later round. Long passages retain a fixed
+    per-passage cap; an exceeded context expectation fails before generation.
+    The gold supporting IDs are used only in the returned audit, not prompt.
+    """
+    parts, ids, truncated = [], [], []
     for p in evidence:
-        part = (str(p.get("title", "")) + "\n" + str(p.get("text", "")))[:1000]
-        if remaining <= 0:
-            break
-        part = part[:remaining]
-        parts.append(part)
-        remaining -= len(part) + 2
-    return PROMPT.format(context="\n\n".join(parts), question=question)
+        raw = str(p.get("title", "")) + "\n" + str(p.get("text", ""))
+        pid = p.get("id")
+        ids.append(pid)
+        if len(raw) > PASSAGE_CHAR_CAP:
+            truncated.append(pid)
+        parts.append(raw[:PASSAGE_CHAR_CAP])
+    context = "\n\n".join(parts)
+    if len(context) > MAX_CONTEXT_CHARS or len(evidence) > MAX_ROUNDS * 3:
+        raise ValueError("retrieved context exceeds frozen passage budget; no silent clipping")
+    known_ids = {p for p in ids if p is not None}
+    gold = set(supporting_ids)
+    audit = {"retrieved": len(evidence), "sent": len(parts), "omitted": 0,
+             "truncated_passages": len(truncated), "context_chars": len(context),
+             "supporting_retrieved": len(known_ids & gold),
+             "supporting_omitted": 0,
+             "supporting_truncated": len(set(truncated) & gold),
+             "supporting_not_retrieved": len(gold - known_ids),
+             "passage_ids": ids, "truncated_ids": truncated}
+    return PROMPT.format(context=context, question=question), audit
+
+
+def generator_prompt(question, evidence):
+    return serialize_evidence(question, evidence)[0]
+
+
+class EvidenceHistory(dict):
+    """Capture exact selected paragraph IDs from production retrieval seam."""
+    def __init__(self):
+        super().__init__()
+        self.rounds = []
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.rounds.append([p["id"] for p in value])
+
+
+def evidence_growth(history):
+    rounds = history.rounds
+    return {"round_evidence_ids": rounds,
+            "round3_no_new_passage": (not bool(set(rounds[2]) - (set(rounds[0]) | set(rounds[1]))))
+                                     if len(rounds) >= 3 else None}
+
+
+def supporting_title_overlap(rows):
+    titles = {split: {p["title"] for r in rows if r["split"] == split
+                              for p in r["paragraphs"] if p["id"] in r["supporting_ids"]}
+              for split in ("calibrate", "report")}
+    return {"calibrate_unique": len(titles["calibrate"]), "report_unique": len(titles["report"]),
+            "shared": len(titles["calibrate"] & titles["report"])}
 
 
 def schedule(rows, dataset, family, split):
@@ -240,26 +292,33 @@ def run_pair(row, arm, dataset, family, factory, ledger, spec=None):
                 "wall_ms": (time.perf_counter()-start)*1000, "error_type": type(exc).__name__}
     def decision(stage):
         return MeteredDecision(backend.decision, ledger, key, stage)
+    context_audit = None
     def generate(question, evidence):
-        return ledger.call(key, "generator", backend.generate, generator_prompt(question, evidence))
+        nonlocal context_audit
+        prompt, context_audit = serialize_evidence(question, evidence, row.get("supporting_ids", []))
+        return ledger.call(key, "generator", backend.generate, prompt)
     grid = GRID.get(dataset, GRID["twowiki"])
     cfg = PipelineConfig(chunk_decision=decision("chunk"), selection_decision=decision("selection"),
                          sufficiency_decision=decision("sufficiency"), abstain_decision=decision("abstain"),
-                         cache_decision=decision("cache"), answer_fn=generate, max_rounds=3, oversample=2,
+                         cache_decision=decision("cache"), answer_fn=generate, max_rounds=MAX_ROUNDS, oversample=2,
+                         sufficiency_threshold=SUFFICIENCY_THRESHOLD,
                          memoize_selection=True, crc_specs={JOINT_ABSTAIN: spec} if spec else {}, **grid)
     # Golds never sent in question state to the model; pipeline uses the gold
     # solely for its evaluation record. Scoring is local, alias-aware.
-    chunks = [{"title": p["title"], "text": p["text"]} for p in row["paragraphs"]]
+    chunks = [{"id": p["id"], "title": p["title"], "text": p["text"]} for p in row["paragraphs"]]
     try:
         ctx = build_pipeline_from_chunks(cfg, key[3], chunks)
+        history = EvidenceHistory()
+        ctx.evidence_log = history
         q = {"id": key[3], "question": row["question"], "answer": row["answer"], "type": row.get("type", "unknown")}
-        out = answer_question_fixed(q, ctx, n_rounds=3) if arm == "fixed" else answer_question(q, ctx)
+        out = answer_question_fixed(q, ctx, n_rounds=MAX_ROUNDS) if arm == "fixed" else answer_question(q, ctx)
         sc = score_alias_aware(out["prediction"], row["answer"], row.get("aliases", []))
         return {"pair": key, "outcome": out["outcome"], "em": sc["em"], "f1": sc["f1"],
                 "confidence": (out.get("abstain") or {}).get("record", {}).get("confidence"),
                 "rounds": (out.get("sufficiency") or {}).get("record", {}).get("rounds_used", out.get("rounds_used")),
                 "wall_ms": (time.perf_counter()-start)*1000,
                 "thresholds": out.get("thresholds"), "prediction": out["prediction"],
+                "context_audit": context_audit, "growth": evidence_growth(history),
                 "calibration_sha": json_hash({"alpha": spec.alpha, "keys": list(spec.keys),
                                                "scores": list(spec.scores), "correct": list(spec.correct)}) if spec else None}
     except Exception as exc:
@@ -284,7 +343,19 @@ def calibration_spec(rows):
                    correct=[float(r["em"]) for r in gated], keys=[r["pair"][3] for r in gated])
 
 
-def execute(rows, dataset, family, factory, ledger, result_file):
+def calibration_summary(spec):
+    rule = calibrate_rule(JOINT_ABSTAIN, spec)
+    accepted = (0 if rule.abstain_all else sum(bool(v) for v in
+                 crc_answered(spec.scores, spec.keys, rule.threshold)))
+    n = len(spec.keys)
+    coverage = accepted/n
+    return {"threshold": None if rule.abstain_all else rule.threshold,
+            "abstain_all": rule.abstain_all, "n": n,
+            "accepted": accepted, "coverage": coverage,
+            "degenerate": accepted in (0, n)}
+
+
+def execute(rows, dataset, family, factory, ledger, result_file, calibration_file=None):
     """Execute in split order; persist every result, halt on any error.
 
     No retry/resume: partial file retained and explicitly incomplete. Callers
@@ -295,6 +366,12 @@ def execute(rows, dataset, family, factory, ledger, result_file):
     for split in ("calibrate", "report"):
         if split == "report":
             spec = calibration_spec(results)
+            diag = calibration_summary(spec)
+            if calibration_file is not None:
+                calibration_file.write(json.dumps(diag, allow_nan=False) + "\n")
+                calibration_file.flush()
+            if diag["degenerate"]:
+                return results, False
         for row, arm in schedule(rows, dataset, family, split):
             result = run_pair(row, arm, dataset, family, factory, ledger,
                               spec if arm == "gated" else None)
@@ -345,6 +422,26 @@ def paired_report(rows, ledger_rows, expected_ids, *, expected_calibrate_ids, bo
     ids = sorted(expected_ids)
     arms = {arm: [by[qid, arm] for qid in ids] for arm in ("fixed", "gated")}
     out = {arm: metrics(v) for arm, v in arms.items()}
+    out["calibration_rule"] = calibration_summary(spec)
+    if out["calibration_rule"]["degenerate"]:
+        raise ValueError("degenerate calibration cannot produce a report")
+    for arm, pairs in arms.items():
+        audits = [r.get("context_audit") for r in pairs]
+        if any(a is None for a in audits):
+            raise ValueError("missing context visibility audit")
+        growth = [r.get("growth", {}).get("round3_no_new_passage") for r in pairs]
+        eligible = [v for v in growth if v is not None]
+        out[arm]["context_visibility"] = {
+            "passages_retrieved": sum(a["retrieved"] for a in audits),
+            "passages_sent": sum(a["sent"] for a in audits),
+            "passages_omitted": sum(a["omitted"] for a in audits),
+            "passages_truncated": sum(a["truncated_passages"] for a in audits),
+            "pairs_with_supporting_truncation": sum(a["supporting_truncated"] > 0 for a in audits),
+            "supporting_omitted": sum(a["supporting_omitted"] for a in audits),
+            "round3_eligible_pairs": len(eligible),
+            "round3_no_new_passage_pairs": sum(eligible),
+            "round3_no_new_passage_rate": sum(eligible)/len(eligible) if eligible else None,
+        }
     if not isinstance(bootstrap, int) or bootstrap < 1:
         raise ValueError("positive bootstrap draws required")
     for arm, pairs in arms.items():
@@ -403,7 +500,10 @@ def paired_report(rows, ledger_rows, expected_ids, *, expected_calibrate_ids, bo
 def fixture_factory(_family):
     class FixtureDecision(StubDecision):
         def ask(self, state, questions):
-            self.confidences.update({q.name: .9 for q in questions})
+            question = state.get("question", "") if isinstance(state, dict) else ""
+            even = any(f"question {i}?" in question for i in range(0, 8, 2))
+            self.confidences.update({q.name: (.1 if q.name == "grounded" and not even else .9)
+                                     for q in questions})
             r = super().ask(state, questions)
             r.metadata.update(billed_usd=0.0, transport_attempts=0, request_id="synthetic")
             return r
@@ -416,7 +516,7 @@ def fixture_factory(_family):
 def fixture_rows():
     return [{"id": f"q{i}", "split": "calibrate" if i < 4 else "report",
              "question": f"Fixture question {i}?", "answer": "fixture" if i % 2 == 0 else "other",
-             "aliases": [], "paragraphs": [{"title": f"passage {j}", "text": f"fixture question {i} text {j}"} for j in range(10)]}
+             "aliases": [], "supporting_ids": ["p0"], "paragraphs": [{"id": f"p{j}", "title": f"passage {j}", "text": f"fixture question {i} text {j}"} for j in range(10)]}
             for i in range(8)]
 
 
@@ -440,7 +540,13 @@ def main():
         args.manifest.write_text(json.dumps(info, indent=2)+"\n")
     elif args.command == "plan":
         datasets = [json.loads((args.manifests/f"{name}-manifest.json").read_text()) for name in SOURCE]
-        print(json.dumps({"design": "paired-pilot-v1", "seed": SEED, "alpha": ALPHA,
+        print(json.dumps({"design": "paired-pilot-v2", "seed": SEED, "alpha": ALPHA,
+                          "primary_metric": "served_correct_per_question",
+                          "sufficiency_threshold": SUFFICIENCY_THRESHOLD,
+                          "sufficiency_source": "jevrag/primitives/sufficiency.py DEFAULT_THRESHOLD at e713ea5",
+                          "sufficiency_source_sha256": sha256_file(ROOT/"jevrag/primitives/sufficiency.py"),
+                          "context_policy": {"per_passage_chars": PASSAGE_CHAR_CAP, "max_context_chars": MAX_CONTEXT_CHARS,
+                                             "no_aggregate_clipping": True},
                           "prompt_sha256": json_hash(PROMPT), "datasets": datasets,
                           "generator_candidates": GENERATOR_CANDIDATES,
                           "decision_model": None, "live_execution_approved": False,
@@ -451,8 +557,8 @@ def main():
     else:
         args.out.mkdir(parents=True, exist_ok=False)
         rows = fixture_rows()
-        with (args.out/"calls.jsonl").open("x") as log, (args.out/"results.jsonl").open("x") as rs:
-            results, complete = execute(rows, "fixture", "fixture", fixture_factory, Ledger(log, 1000), rs)
+        with (args.out/"calls.jsonl").open("x") as log, (args.out/"results.jsonl").open("x") as rs, (args.out/"calibration.json").open("x") as cf:
+            results, complete = execute(rows, "fixture", "fixture", fixture_factory, Ledger(log, 1000), rs, cf)
         if not complete:
             raise RuntimeError("fixture incomplete")
         events = [json.loads(x) for x in (args.out/"calls.jsonl").read_text().splitlines()]

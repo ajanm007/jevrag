@@ -31,6 +31,12 @@ def test_real_pipeline_fixture_end_to_end(tmp_path):
     assert "sufficiency" in summary["gated"]["stages"]
     assert summary["billed_delta_gated_minus_fixed"] == 0
     assert summary["calibration_overhead"]["logical_attempts"] > 0
+    assert summary["calibration_rule"]["coverage"] == .5
+    assert not summary["calibration_rule"]["degenerate"]
+    assert summary["fixed"]["context_visibility"]["passages_sent"] == summary["fixed"]["context_visibility"]["passages_retrieved"]
+    assert summary["fixed"]["context_visibility"]["round3_eligible_pairs"] == 4
+    assert summary["fixed"]["context_visibility"]["round3_no_new_passage_pairs"] == 0
+    assert summary["gated"]["context_visibility"]["round3_eligible_pairs"] == 0
 
 
 def test_schedule_seeded_paired_and_no_cross_split():
@@ -117,6 +123,71 @@ def test_frozen_id_manifests():
 
 def test_prompt_never_contains_gold_and_caps_evidence():
     q = "What is the answer?"
-    prompt = fe.generator_prompt(q, [{"title": "p", "text": "x"*10000, "gold": "SECRET_GOLD"}]*10)
+    evidence = [{"id": f"p{i}", "title": f"marker{i}", "text": "x"*10000, "gold": "SECRET_GOLD"} for i in range(9)]
+    prompt, audit = fe.serialize_evidence(q, evidence, ["p8", "missing"])
     assert "SECRET_GOLD" not in prompt and q in prompt
-    assert len(prompt) < 6200
+    assert "marker8" in prompt
+    assert audit["sent"] == audit["retrieved"] == 9 and audit["omitted"] == 0
+    assert audit["context_chars"] == fe.MAX_CONTEXT_CHARS
+    assert audit["supporting_truncated"] == 1 and audit["supporting_not_retrieved"] == 1
+    assert audit["supporting_omitted"] == 0
+    with pytest.raises(ValueError, match="no silent clipping"):
+        fe.serialize_evidence(q, evidence + [evidence[-1]])
+
+
+def test_round3_growth_uses_exact_paragraph_ids_not_titles():
+    history = fe.EvidenceHistory()
+    history["q"] = [{"id": "p0", "title": "same title"}]
+    history["q"] = [{"id": "p1", "title": "same title"}]
+    history["q"] = [{"id": "p0", "title": "same title"}, {"id": "p1", "title": "same title"}]
+    assert fe.evidence_growth(history)["round3_no_new_passage"] is True
+    history2 = fe.EvidenceHistory()
+    for p in ("p0", "p1", "p2"):
+        history2["q"] = [{"id": p, "title": "same title"}]
+    assert fe.evidence_growth(history2)["round3_no_new_passage"] is False
+
+
+@pytest.mark.parametrize("correct", [0., 1.])
+def test_degenerate_calibration_stops_before_heldout(correct):
+    rows = fe.fixture_rows()
+    for row in rows:
+        row["answer"] = "fixture" if correct else "wrong"
+    calls, results, cal_file = io.StringIO(), io.StringIO(), io.StringIO()
+    records, complete = fe.execute(rows, "fixture", "fixture", fe.fixture_factory,
+                                   fe.Ledger(calls, 1000), results, cal_file)
+    assert not complete and len(records) == 8
+    assert {r["pair"][2] for r in records} == {"calibrate"}
+    assert {r["pair"][2] for r in parsed(calls)} == {"calibrate"}
+    diag = json.loads(cal_file.getvalue())
+    assert diag["degenerate"] and diag["coverage"] == correct
+
+
+def test_supporting_title_overlap_is_specific_to_gold_paragraphs():
+    rows = [{"split": "calibrate", "supporting_ids": ["p0"],
+             "paragraphs": [{"id": "p0", "title": "shared"}, {"id": "p1", "title": "noise"}]},
+            {"split": "report", "supporting_ids": ["p0", "p2"],
+             "paragraphs": [{"id": "p0", "title": "shared"}, {"id": "p2", "title": "new"}]}]
+    assert fe.supporting_title_overlap(rows) == {"calibrate_unique": 1, "report_unique": 2, "shared": 1}
+
+
+def test_fixed_musique_round_three_reaches_generator_and_audit():
+    row = {"id": "max", "question": "long passage fixture", "answer": "fixture",
+           "split": "report", "supporting_ids": ["p8"],
+           "paragraphs": [{"id": f"p{i}", "title": f"marker{i}", "text": "long passage "*300}
+                          for i in range(9)]}
+    prompts = []
+    def factory(family):
+        backend = fe.fixture_factory(family)
+        original = backend.generate
+        def generate(prompt):
+            prompts.append(prompt)
+            return original(prompt)
+        backend.generate = generate
+        return backend
+    result = fe.run_pair(row, "fixed", "musique", "fixture", factory, fe.Ledger(io.StringIO(), 100))
+    assert result["outcome"] == "answer" and len(prompts) == 1
+    assert "marker8" in prompts[0]
+    audit = result["context_audit"]
+    assert audit["sent"] == 9 and audit["omitted"] == 0 and audit["supporting_truncated"] == 1
+    assert result["growth"]["round_evidence_ids"][2] == [f"p{i}" for i in range(9)]
+    assert result["growth"]["round3_no_new_passage"] is False
